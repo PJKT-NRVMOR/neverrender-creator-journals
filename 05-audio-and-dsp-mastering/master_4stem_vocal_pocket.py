@@ -1,4 +1,4 @@
-"""NeverRender Labs // 4-Stem Zero-Phase STFT Wiener & Pressurized Mastering Engine (v3).
+"""NeverRender Labs // 4-Stem Zero-Phase STFT Wiener & Light/Club Mastering Engine (v3.1).
 
 Client-agnostic, 100% zero-phase NumPy + FFmpeg mastering utility featuring:
   - Optional soft STFT Wiener mask projection (nperseg=4096, power=1.6) from separated stems
@@ -7,8 +7,12 @@ Client-agnostic, 100% zero-phase NumPy + FFmpeg mastering utility featuring:
     zero polarity flip, exact input sample count at 0-sample lag).
   - Upright Stereo Pyramid M/S architecture (mono-anchor <150 Hz, dead-center 250-2000 Hz,
     wide Side-only high-shelf air halo >6.5 kHz).
-  - 2-Stage Pressurized Master Bus: stereo-linked slow-attack / fast-auto-release bus comp
-    -> symmetric tanh soft-clipper -> 4x FFT-oversampled zero-lag true-peak limiter.
+  - Auto `--light-master` preset (engaged automatically when `--lossless-ref` is already louder
+    than -13.2 LUFS): gentle Mid sculpt (-1.0 dB 220-350 Hz, -1.2 dB 400-850 Hz, +1.0 dB 48 Hz,
+    -1.4 dB 3.8-8.5 kHz bite), 1.5:1 30/80 ms glue (~0.9 dB max GR), 0.50 dB exact tanh shave,
+    and 4x FFT-oversampled zero-lag true-peak limiter (-2.4 dBTP, targeting -12.0 LUFS).
+  - Standard `--club-master` preset (for raw uncompressed sources <= -13.2 LUFS): deeper Mid
+    de-box (-2.0/-3.0 dB), +2.8 dB 48 Hz floor, 25/65 ms bus comp (~2.4 dB GR), 1.50 dB tanh shave.
 """
 
 import argparse
@@ -24,10 +28,6 @@ SR = 48000
 
 def db2lin(db: float) -> float:
     return 10.0 ** (db / 20.0)
-
-
-def lin2db(x: float) -> float:
-    return 20.0 * math.log10(max(abs(x), 1e-12))
 
 
 def find_stem(stems_dir: str, role: str) -> str:
@@ -159,7 +159,7 @@ def smooth_envelope(sig_mono: np.ndarray, sr: int = SR, attack_ms: float = 15.0,
     return np.interp(np.arange(n), np.arange(n_blk) * step + step * 0.5, env)
 
 
-def bus_compressor(stereo: np.ndarray, thresh_db: float, ratio: float = 2.8, attack_ms: float = 25.0, release_ms: float = 65.0, knee_db: float = 4.0, sr: int = SR):
+def bus_compressor(stereo: np.ndarray, thresh_db: float, ratio: float = 1.5, attack_ms: float = 30.0, release_ms: float = 80.0, knee_db: float = 4.0, sr: int = SR):
     step = 16
     n = len(stereo)
     n_blk = n // step
@@ -170,7 +170,7 @@ def bus_compressor(stereo: np.ndarray, thresh_db: float, ratio: float = 2.8, att
     dt = step / sr
     a_att = math.exp(-dt / (attack_ms / 1000.0))
     a_rel_fast = math.exp(-dt / (release_ms / 1000.0))
-    a_rel_slow = math.exp(-dt / ((release_ms * 2.5) / 1000.0))
+    a_rel_slow = math.exp(-dt / ((release_ms * 2.2) / 1000.0))
     gr_db = np.zeros(n_blk, dtype=np.float64)
     cur = 0.0
     hk = knee_db / 2.0
@@ -186,19 +186,20 @@ def bus_compressor(stereo: np.ndarray, thresh_db: float, ratio: float = 2.8, att
         if tgt > cur:
             cur = a_att * cur + (1.0 - a_att) * tgt
         else:
-            ar = a_rel_fast if (cur - tgt) > 1.5 else a_rel_slow
+            ar = a_rel_fast if (cur - tgt) > 0.8 else a_rel_slow
             cur = ar * cur + (1.0 - ar) * tgt
         gr_db[i] = cur
     gr_full = np.interp(np.arange(n), np.arange(n_blk) * step + step * 0.5, gr_db)
     active = det_db > -24.0
-    return stereo * (10.0 ** (-gr_full / 20.0))[:, None], float(np.mean(gr_db[active])) if np.any(active) else 0.0
+    avg_gr = float(np.mean(gr_db[active])) if np.any(active) else 0.0
+    return stereo * (10.0 ** (-gr_full / 20.0))[:, None], avg_gr, float(np.max(gr_db))
 
 
-def soft_clip_tanh(stereo: np.ndarray, shave_db: float = 1.50) -> np.ndarray:
+def soft_clip_tanh(stereo: np.ndarray, shave_db: float = 0.50) -> np.ndarray:
     pk = float(np.max(np.abs(stereo))) + 1e-12
     target_ratio = db2lin(shave_db)
-    lo, hi = 0.05, 5.0
-    for _ in range(30):
+    lo, hi = 0.02, 5.0
+    for _ in range(32):
         mid = 0.5 * (lo + hi)
         if (mid / math.tanh(mid)) < target_ratio:
             lo = mid
@@ -208,7 +209,7 @@ def soft_clip_tanh(stereo: np.ndarray, shave_db: float = 1.50) -> np.ndarray:
     return c * np.tanh(stereo / c)
 
 
-def oversampled_zero_lag_limiter(stereo: np.ndarray, ceiling_db: float = -2.30, sr: int = SR, os_factor: int = 4) -> np.ndarray:
+def oversampled_zero_lag_limiter(stereo: np.ndarray, ceiling_db: float = -2.40, sr: int = SR, os_factor: int = 4) -> np.ndarray:
     n = len(stereo)
     ceil_lin = db2lin(ceiling_db)
     chunk, ov = 1 << 18, 4096
@@ -243,7 +244,7 @@ def oversampled_zero_lag_limiter(stereo: np.ndarray, ceiling_db: float = -2.30, 
         rad = max(1, hw_os // sb)
         pad_b = np.pad(blk_pk, (rad, rad), mode="edge")
         env_blk = np.max(np.lib.stride_tricks.as_strided(pad_b, shape=(nb, 2 * rad + 1), strides=(pad_b.strides[0], pad_b.strides[0])), axis=1)
-        req_g = np.minimum(1.0, (ceil_lin * db2lin(-0.08)) / np.maximum(env_blk, 1e-12))
+        req_g = np.minimum(1.0, (ceil_lin * db2lin(-0.06)) / np.maximum(env_blk, 1e-12))
         sm_rad = max(2, int(round(0.012 * sr * os_factor / sb)))
         sm_k = np.hanning(2 * sm_rad + 3)[1:-1]; sm_k /= np.sum(sm_k)
         fk = np.hanning(2 * rad + 3)[1:-1]; fk /= np.sum(fk)
@@ -286,66 +287,94 @@ def measure_ebur128(wav_path: str):
 
 def master_stems(args):
     raw_stems = {r: load_stereo_raw(find_stem(args.stems_dir, r)) for r in ("vocal", "drum", "bass", "other")}
+    light_mode = args.light_master
     if args.lossless_ref:
+        ref_lufs, _, _ = measure_ebur128(args.lossless_ref)
+        if not args.club_master and ref_lufs > -13.2:
+            light_mode = True
         lossless = load_stereo_raw(args.lossless_ref)
         N = len(lossless)
-        padded = {k: pad_or_trim(v, N) for k, v in raw_stems.items()}
-        stems = wiener_project_stems(lossless, padded, nperseg=4096, hop=1024, power=1.6)
+        stems = wiener_project_stems(lossless, {k: pad_or_trim(v, N) for k, v in raw_stems.items()}, nperseg=4096, hop=1024, power=1.6)
     else:
         N = min(len(v) for v in raw_stems.values())
         stems = {k: v[:N] for k, v in raw_stems.items()}
 
-    vox = apply_zero_phase_eq(stems["vocal"], [
-        ("hp", 85.0, 2), ("bell", 210.0, -1.2, 1.5), ("bell", 920.0, +1.5, 1.3),
-        ("bell", 2750.0, +2.4, 1.3), ("bell", 5200.0, +1.5, 1.2), ("bell", 7500.0, -1.2, 2.4),
-    ])
-    vox, _ = bus_compressor(vox, thresh_db=-20.0, ratio=2.4, attack_ms=10.0, release_ms=95.0, knee_db=4.0)
-    vox *= db2lin(+1.6)
+    if light_mode:
+        vox_bands = [("hp", 85.0, 2), ("bell", 210.0, -0.8, 1.5), ("bell", 920.0, +1.2, 1.3), ("bell", 2650.0, +1.8, 1.3), ("bell", 5200.0, +0.5, 1.2), ("bell", 7500.0, -1.2, 2.4)]
+        mid_bands = [("hp", 24.0, 3), ("bell", 48.0, +1.0, 0.85), ("bell", 280.0, -1.0, 1.45), ("bell", 590.0, -1.2, 1.10), ("bell", 5600.0, -1.4, 0.85)]
+        side_bands = [("hp", 150.0, 4), ("bell", 1100.0, -0.4, 0.65), ("highshelf", 6500.0, +1.4, 0.75)]
+        vox_ratio, vox_mk, vox_gain = 2.0, 1.3, (args.vox_gain if args.vox_gain is not None else 1.9)
+        target_lufs = args.target_lufs if args.target_lufs is not None else -12.0
+        ceiling_db = args.ceiling if args.ceiling is not None else -2.4
+    else:
+        vox_bands = [("hp", 85.0, 2), ("bell", 210.0, -1.2, 1.5), ("bell", 920.0, +1.5, 1.3), ("bell", 2750.0, +2.4, 1.3), ("bell", 5200.0, +1.5, 1.2), ("bell", 7500.0, -1.2, 2.4)]
+        mid_bands = [("hp", 24.0, 3), ("bell", 48.0, +2.8, 0.85), ("bell", 280.0, -2.0, 1.45), ("bell", 590.0, -3.0, 1.10)]
+        side_bands = [("hp", 150.0, 4), ("bell", 1100.0, -1.2, 0.65), ("highshelf", 6500.0, +1.5, 0.75)]
+        vox_ratio, vox_mk, vox_gain = 2.4, 1.6, (args.vox_gain if args.vox_gain is not None else 2.2)
+        target_lufs = args.target_lufs if args.target_lufs is not None else -11.8
+        ceiling_db = args.ceiling if args.ceiling is not None else -2.3
+
+    vox = apply_zero_phase_eq(stems["vocal"], vox_bands)
+    vox, _, _ = bus_compressor(vox, thresh_db=-20.0, ratio=vox_ratio, attack_ms=12.0, release_ms=95.0, knee_db=4.0)
+    vox *= db2lin(vox_mk)
 
     vox_env = smooth_envelope(0.5 * (vox[:, 0] + vox[:, 1]), sr=SR)
     act = np.clip((20.0 * np.log10(vox_env + 1e-12) - (-34.0)) / 18.0, 0.0, 1.0) ** 1.15
     o_mid = fft_bandpass(stems["other"], 800.0, 4800.0, sr=SR, trans_hz=150.0)
-    other = ((stems["other"] - o_mid) + o_mid * db2lin(args.duck_other_db * act)[:, None]) * db2lin(-0.4 * act)[:, None]
+    other = ((stems["other"] - o_mid) + o_mid * db2lin(args.duck_other_db * act)[:, None]) * db2lin(-0.3 * act)[:, None]
     d_mid = fft_bandpass(stems["drum"], 1200.0, 4000.0, sr=SR, trans_hz=180.0)
     drums = (stems["drum"] - d_mid) + d_mid * db2lin(args.duck_drums_db * act)[:, None]
 
-    mix = vox * db2lin(args.vox_gain) + drums + stems["bass"] + other * db2lin(-0.3)
+    mix = vox * db2lin(vox_gain) + drums + stems["bass"] + other * db2lin(-0.2)
     M, S = 0.5 * (mix[:, 0] + mix[:, 1]), 0.5 * (mix[:, 0] - mix[:, 1])
-    M = apply_zero_phase_eq(np.stack([M, M], axis=1), [("hp", 24.0, 3), ("bell", 48.0, +2.8, 0.85), ("bell", 280.0, -2.0, 1.45), ("bell", 590.0, -3.0, 1.10)])[:, 0]
-    S = apply_zero_phase_eq(np.stack([S, S], axis=1), [("hp", 150.0, 4), ("bell", 1100.0, -1.2, 0.65), ("highshelf", 6500.0, +1.5, 0.75)])[:, 0]
+    M = apply_zero_phase_eq(np.stack([M, M], axis=1), mid_bands)[:, 0]
+    S = apply_zero_phase_eq(np.stack([S, S], axis=1), side_bands)[:, 0]
     mix_ms = np.stack([M + S, M - S], axis=1)
 
     pre = mix_ms * db2lin(-16.0 - 20.0 * math.log10(math.sqrt(float(np.mean(mix_ms ** 2))) + 1e-12))
-    th = -19.5
-    for _ in range(4):
-        comped, gr = bus_compressor(pre, thresh_db=th, ratio=2.8, attack_ms=25.0, release_ms=65.0, knee_db=4.0)
-        if abs(gr - 2.5) < 0.15:
-            break
-        th += (gr - 2.5) * 1.4
-    clipped = soft_clip_tanh(comped, shave_db=1.55)
-    drive_db = (args.target_lufs - 20.0 * math.log10(math.sqrt(float(np.mean(clipped ** 2))) + 1e-12)) + 2.2
+    if light_mode:
+        th = -11.5
+        for _ in range(8):
+            comped, _, max_gr = bus_compressor(pre, thresh_db=th, ratio=1.5, attack_ms=30.0, release_ms=80.0, knee_db=4.0)
+            if abs(max_gr - 0.90) < 0.06:
+                break
+            th += (max_gr - 0.90) * 2.2
+        clipped = apply_zero_phase_eq(soft_clip_tanh(comped, shave_db=0.50), [("lp", 18000.0, 4)])
+    else:
+        th = -19.5
+        for _ in range(5):
+            comped, avg_gr, _ = bus_compressor(pre, thresh_db=th, ratio=2.2, attack_ms=25.0, release_ms=65.0, knee_db=4.5)
+            if abs(avg_gr - 2.3) < 0.12:
+                break
+            th += (avg_gr - 2.3) * 1.5
+        clipped = apply_zero_phase_eq(soft_clip_tanh(comped, shave_db=1.50), [("lp", 18000.0, 4)])
+
+    drive_db = (target_lufs - 20.0 * math.log10(math.sqrt(float(np.mean(clipped ** 2))) + 1e-12)) + 1.0
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     for _ in range(3):
-        lim = oversampled_zero_lag_limiter(clipped * db2lin(drive_db), ceiling_db=args.ceiling, sr=SR, os_factor=4)
+        lim = oversampled_zero_lag_limiter(clipped * db2lin(drive_db), ceiling_db=ceiling_db, sr=SR, os_factor=4)
         lim -= np.mean(lim, axis=0, keepdims=True)
         subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "pipe:0", "-c:a", "pcm_s24le", "-ar", str(SR), args.out], input=lim.astype(np.float32).tobytes(), check=True)
         lufs, lra, tp = measure_ebur128(args.out)
-        if abs(args.target_lufs - lufs) <= 0.15:
+        if abs(target_lufs - lufs) <= 0.15:
             break
-        drive_db += (args.target_lufs - lufs) * 1.15
-    print(f"Mastered v3: {args.out} | {lufs:.2f} LUFS | LRA {lra:.2f} LU | True Peak {tp:+.2f} dBTP")
+        drive_db += (target_lufs - lufs) * 1.12
+    mode_lbl = "LIGHT-MASTER" if light_mode else "CLUB-MASTER"
+    print(f"Mastered v3.1 [{mode_lbl}]: {args.out} | {lufs:.2f} LUFS | LRA {lra:.2f} LU | True Peak {tp:+.2f} dBTP")
 
 
 def main():
-    p = argparse.ArgumentParser(description="NeverRender Labs v3 Zero-Phase STFT Wiener Mastering Engine")
+    p = argparse.ArgumentParser(description="NeverRender Labs v3.1 Zero-Phase STFT Wiener Mastering Engine")
     p.add_argument("--stems-dir", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--lossless-ref", default="", help="Optional lossless stereo WAV to project Wiener masks onto")
-    p.add_argument("--target-lufs", type=float, default=-11.8)
-    p.add_argument("--ceiling", type=float, default=-2.3)
-    p.add_argument("--vox-gain", type=float, default=2.2)
-    p.add_argument("--duck-other-db", type=float, default=-2.4)
-    p.add_argument("--duck-drums-db", type=float, default=-1.0)
+    p.add_argument("--light-master", action="store_true", help="Force Light Mastering preset (auto-enabled if --lossless-ref > -13.2 LUFS)")
+    p.add_argument("--club-master", action="store_true", help="Force full Club Mastering preset even on loud references")
+    p.add_argument("--target-lufs", type=float, default=None)
+    p.add_argument("--ceiling", type=float, default=None)
+    p.add_argument("--vox-gain", type=float, default=None)
+    p.add_argument("--duck-other-db", type=float, default=-2.1)
+    p.add_argument("--duck-drums-db", type=float, default=-0.8)
     master_stems(p.parse_args())
 
 
