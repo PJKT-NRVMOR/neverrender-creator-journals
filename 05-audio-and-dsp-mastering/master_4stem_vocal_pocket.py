@@ -1,4 +1,4 @@
-"""NeverRender Labs // 4-Stem Zero-Phase STFT Wiener & Light/Club Mastering Engine (v3.1).
+"""NeverRender Labs // 4-Stem Zero-Phase STFT Wiener & Silk-Tape Mastering Engine (v3.2).
 
 Client-agnostic, 100% zero-phase NumPy + FFmpeg mastering utility featuring:
   - Optional soft STFT Wiener mask projection (nperseg=4096, power=1.6) from separated stems
@@ -6,13 +6,16 @@ Client-agnostic, 100% zero-phase NumPy + FFmpeg mastering utility featuring:
   - Strictly zero-phase frequency-domain EQ & raised-cosine crossovers (0.000 ms stem split,
     zero polarity flip, exact input sample count at 0-sample lag).
   - Upright Stereo Pyramid M/S architecture (mono-anchor <150 Hz, dead-center 250-2000 Hz,
-    wide Side-only high-shelf air halo >6.5 kHz).
-  - Auto `--light-master` preset (engaged automatically when `--lossless-ref` is already louder
-    than -13.2 LUFS): gentle Mid sculpt (-1.0 dB 220-350 Hz, -1.2 dB 400-850 Hz, +1.0 dB 48 Hz,
-    -1.4 dB 3.8-8.5 kHz bite), 1.5:1 30/80 ms glue (~0.9 dB max GR), 0.50 dB exact tanh shave,
-    and 4x FFT-oversampled zero-lag true-peak limiter (-2.4 dBTP, targeting -12.0 LUFS).
-  - Standard `--club-master` preset (for raw uncompressed sources <= -13.2 LUFS): deeper Mid
-    de-box (-2.0/-3.0 dB), +2.8 dB 48 Hz floor, 25/65 ms bus comp (~2.4 dB GR), 1.50 dB tanh shave.
+    wide Side-only air halo >6.5 kHz).
+  - Auto `--light-master` + `--silk-tape` preset (engaged automatically when `--lossless-ref`
+    is louder than -13.2 LUFS):
+      * 15-ips Studer Head-Bump & Warm Chest Body (+1.3 dB @ 175 Hz, +0.9 dB @ 285 Hz on Mid).
+      * Silk High-Shelf Tilt (-1.2 dB > 4.2 kHz Mid, -0.8 dB > 4.8 kHz Side) + pre-saturation
+        3.5-11 kHz Dynamic Oxide HF Self-Erasure (35 Hz zero-phase envelope, up to -1.4 dB).
+      * 4x FFT-Oversampled Asymmetric Triode / 2-Inch Oxide Exciter (drive=1.35, bias=-0.16,
+        55/45 wet/dry blend) + 18 Hz 2nd-order zero-phase Butterworth DC blocker -> true 2nd-order
+        even harmonics (EvenSkew ~ +0.15) at 0.00000% DC offset.
+      * 4x FFT-oversampled centered zero-lag true-peak limiter (-2.4 dBTP / -12.0 LUFS).
 """
 
 import argparse
@@ -100,6 +103,8 @@ def zero_phase_curve(freqs: np.ndarray, kind: str, f0: float, gain_db: float = 0
     f = np.maximum(freqs, 1e-6)
     if kind == "hp":
         return 1.0 / np.sqrt(1.0 + (f0 / f) ** (2 * order))
+    if kind == "hp_filtfilt":
+        return 1.0 / (1.0 + (f0 / f) ** (2 * order))
     if kind == "lp":
         return 1.0 / np.sqrt(1.0 + (f / f0) ** (2 * order))
     if kind == "bell":
@@ -112,18 +117,27 @@ def zero_phase_curve(freqs: np.ndarray, kind: str, f0: float, gain_db: float = 0
     raise ValueError(kind)
 
 
-def apply_zero_phase_eq(stereo: np.ndarray, bands: list, sr: int = SR) -> np.ndarray:
+def apply_zero_phase_eq(stereo: np.ndarray, bands: list, sr: int = SR, zero_dc: bool = True) -> np.ndarray:
     n = len(stereo)
     nfft = 1 << (n - 1).bit_length()
     freqs = np.fft.rfftfreq(nfft, 1.0 / sr)
     G = np.ones_like(freqs)
     for b in bands:
-        G *= zero_phase_curve(freqs, b[0], b[1], order=b[2]) if b[0] in ("hp", "lp") else zero_phase_curve(freqs, b[0], b[1], gain_db=b[2], q=b[3])
-    G[0] = 0.0
+        G *= zero_phase_curve(freqs, b[0], b[1], order=b[2]) if b[0] in ("hp", "hp_filtfilt", "lp") else zero_phase_curve(freqs, b[0], b[1], gain_db=b[2], q=b[3])
+    if zero_dc:
+        G[0] = 0.0
     out = np.empty_like(stereo)
     for ch in range(2):
         out[:, ch] = np.fft.irfft(np.fft.rfft(stereo[:, ch], n=nfft) * G, n=nfft)[:n]
     return out
+
+
+def zero_phase_lowpass_1d(x: np.ndarray, cutoff_hz: float, order: int = 2, sr: int = SR) -> np.ndarray:
+    n = len(x)
+    nfft = 1 << (n - 1).bit_length()
+    freqs = np.fft.rfftfreq(nfft, 1.0 / sr)
+    G = 1.0 / (1.0 + (freqs / cutoff_hz) ** (2 * order))
+    return np.fft.irfft(np.fft.rfft(x, n=nfft) * G, n=nfft)[:n]
 
 
 def fft_bandpass(stereo: np.ndarray, f_low: float, f_high: float, sr: int = SR, trans_hz: float = 150.0) -> np.ndarray:
@@ -207,6 +221,62 @@ def soft_clip_tanh(stereo: np.ndarray, shave_db: float = 0.50) -> np.ndarray:
             hi = mid
     c = pk / (0.5 * (lo + hi))
     return c * np.tanh(stereo / c)
+
+
+def apply_silk_tape_stage(stereo: np.ndarray, drive: float = 1.35, bias: float = -0.16, wet_mix: float = 0.55, sr: int = SR, os_factor: int = 4) -> np.ndarray:
+    """Dynamic Oxide HF Self-Erasure (3.5-11 kHz) -> 4x OS Asymmetric Triode/2-Inch Oxide -> 18 Hz DC Blocker."""
+    n = len(stereo)
+    x = stereo * (db2lin(-1.5) / (float(np.max(np.abs(stereo))) + 1e-12))
+    hf_band = fft_bandpass(x, 3500.0, 11000.0, sr=sr, trans_hz=300.0)
+    hf_env = np.sqrt(np.maximum(zero_phase_lowpass_1d(0.5 * (hf_band[:, 0] ** 2 + hf_band[:, 1] ** 2), 35.0, order=2, sr=sr), 0.0))
+    x_oxide = x - hf_band * (np.clip(hf_env / 0.065, 0.0, 1.0) * 0.16)[:, None]
+
+    slope0 = drive * (1.0 - math.tanh(drive * bias) ** 2)
+    tbias = math.tanh(drive * bias)
+    chunk, ov = 1 << 18, 4096
+    hop = chunk - 2 * ov
+    y_out = np.zeros_like(x_oxide)
+
+    def up(v):
+        m = len(v)
+        X = np.fft.rfft(v)
+        Xo = np.zeros(m * os_factor // 2 + 1, dtype=np.complex128)
+        Xo[: len(X)] = X
+        return np.fft.irfft(Xo, n=m * os_factor) * os_factor
+
+    def dn(vo):
+        m = len(vo) // os_factor
+        return np.fft.irfft(np.fft.rfft(vo)[: m // 2 + 1] / os_factor, n=m)
+
+    pos = 0
+    first = True
+    while pos < n:
+        s0, s1 = max(0, pos - ov), min(n, pos + hop + ov)
+        seg = x_oxide[s0:s1]
+        m = len(seg)
+        pad_r = (8 - (m % 8)) % 8
+        seg_p = np.pad(seg, ((0, pad_r), (0, 0)), mode="edge") if pad_r else seg
+        chs = []
+        for ch in range(2):
+            xo = up(seg_p[:, ch])
+            ys = (np.tanh(drive * (xo + bias)) - tbias) / slope0
+            chs.append(dn(wet_mix * ys + (1.0 - wet_mix) * xo)[:m])
+        seg_out = np.stack(chs, axis=1)
+        v0, v1 = pos - s0, min(m, (pos - s0) + hop)
+        d0, d1 = pos, pos + (v1 - v0)
+        if first:
+            y_out[d0:d1] = seg_out[v0:v1]
+            first = False
+        else:
+            xf = min(ov // 2, d0, v0)
+            if xf > 0:
+                w = 0.5 * (1.0 - np.cos(np.pi * np.arange(xf) / xf))[:, None]
+                y_out[d0 - xf : d0] = y_out[d0 - xf : d0] * (1.0 - w) + seg_out[v0 - xf : v0] * w
+            y_out[d0:d1] = seg_out[v0:v1]
+        pos += hop
+
+    y_clean = apply_zero_phase_eq(y_out, [("hp_filtfilt", 18.0, 2), ("lp", 18000.0, 4)], sr=sr, zero_dc=True)
+    return y_clean - np.mean(y_clean, axis=0, keepdims=True)
 
 
 def oversampled_zero_lag_limiter(stereo: np.ndarray, ceiling_db: float = -2.40, sr: int = SR, os_factor: int = 4) -> np.ndarray:
@@ -299,10 +369,20 @@ def master_stems(args):
         N = min(len(v) for v in raw_stems.values())
         stems = {k: v[:N] for k, v in raw_stems.items()}
 
+    silk_tape = (not args.no_silk_tape) and (args.silk_tape or light_mode)
+
     if light_mode:
-        vox_bands = [("hp", 85.0, 2), ("bell", 210.0, -0.8, 1.5), ("bell", 920.0, +1.2, 1.3), ("bell", 2650.0, +1.8, 1.3), ("bell", 5200.0, +0.5, 1.2), ("bell", 7500.0, -1.2, 2.4)]
-        mid_bands = [("hp", 24.0, 3), ("bell", 48.0, +1.0, 0.85), ("bell", 280.0, -1.0, 1.45), ("bell", 590.0, -1.2, 1.10), ("bell", 5600.0, -1.4, 0.85)]
-        side_bands = [("hp", 150.0, 4), ("bell", 1100.0, -0.4, 0.65), ("highshelf", 6500.0, +1.4, 0.75)]
+        vox_bands = [("hp", 85.0, 2), ("bell", 210.0, -0.5, 1.5), ("bell", 920.0, +1.2, 1.3), ("bell", 2650.0, +1.6, 1.3), ("bell", 5200.0, +0.3, 1.2), ("bell", 7500.0, -1.2, 2.4)]
+        mid_bands = (
+            [("hp", 24.0, 3), ("bell", 48.0, +1.0, 0.85), ("bell", 175.0, +1.3, 0.75), ("bell", 285.0, +0.9, 0.85), ("bell", 590.0, -1.2, 1.10), ("highshelf", 4200.0, -1.2, 0.70)]
+            if silk_tape
+            else [("hp", 24.0, 3), ("bell", 48.0, +1.0, 0.85), ("bell", 280.0, -1.0, 1.45), ("bell", 590.0, -1.2, 1.10), ("bell", 5600.0, -1.4, 0.85)]
+        )
+        side_bands = (
+            [("hp", 150.0, 4), ("bell", 1100.0, -0.4, 0.65), ("highshelf", 4800.0, -0.8, 0.70), ("highshelf", 6500.0, +1.4, 0.75)]
+            if silk_tape
+            else [("hp", 150.0, 4), ("bell", 1100.0, -0.4, 0.65), ("highshelf", 6500.0, +1.4, 0.75)]
+        )
         vox_ratio, vox_mk, vox_gain = 2.0, 1.3, (args.vox_gain if args.vox_gain is not None else 1.9)
         target_lufs = args.target_lufs if args.target_lufs is not None else -12.0
         ceiling_db = args.ceiling if args.ceiling is not None else -2.4
@@ -339,7 +419,6 @@ def master_stems(args):
             if abs(max_gr - 0.90) < 0.06:
                 break
             th += (max_gr - 0.90) * 2.2
-        clipped = apply_zero_phase_eq(soft_clip_tanh(comped, shave_db=0.50), [("lp", 18000.0, 4)])
     else:
         th = -19.5
         for _ in range(5):
@@ -347,29 +426,36 @@ def master_stems(args):
             if abs(avg_gr - 2.3) < 0.12:
                 break
             th += (avg_gr - 2.3) * 1.5
-        clipped = apply_zero_phase_eq(soft_clip_tanh(comped, shave_db=1.50), [("lp", 18000.0, 4)])
 
-    drive_db = (target_lufs - 20.0 * math.log10(math.sqrt(float(np.mean(clipped ** 2))) + 1e-12)) + 1.0
+    if silk_tape:
+        stage2 = apply_silk_tape_stage(comped, drive=1.35, bias=-0.16, wet_mix=0.55, sr=SR, os_factor=4)
+    else:
+        shave = 0.50 if light_mode else 1.50
+        stage2 = apply_zero_phase_eq(soft_clip_tanh(comped, shave_db=shave), [("lp", 18000.0, 4)])
+
+    drive_db = (target_lufs - 20.0 * math.log10(math.sqrt(float(np.mean(stage2 ** 2))) + 1e-12)) + 1.0
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     for _ in range(3):
-        lim = oversampled_zero_lag_limiter(clipped * db2lin(drive_db), ceiling_db=ceiling_db, sr=SR, os_factor=4)
+        lim = oversampled_zero_lag_limiter(stage2 * db2lin(drive_db), ceiling_db=ceiling_db, sr=SR, os_factor=4)
         lim -= np.mean(lim, axis=0, keepdims=True)
         subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "pipe:0", "-c:a", "pcm_s24le", "-ar", str(SR), args.out], input=lim.astype(np.float32).tobytes(), check=True)
         lufs, lra, tp = measure_ebur128(args.out)
         if abs(target_lufs - lufs) <= 0.15:
             break
         drive_db += (target_lufs - lufs) * 1.12
-    mode_lbl = "LIGHT-MASTER" if light_mode else "CLUB-MASTER"
-    print(f"Mastered v3.1 [{mode_lbl}]: {args.out} | {lufs:.2f} LUFS | LRA {lra:.2f} LU | True Peak {tp:+.2f} dBTP")
+    tags = ("LIGHT-MASTER" if light_mode else "CLUB-MASTER") + ("+SILK-TAPE" if silk_tape else "")
+    print(f"Mastered v3.2 [{tags}]: {args.out} | {lufs:.2f} LUFS | LRA {lra:.2f} LU | True Peak {tp:+.2f} dBTP")
 
 
 def main():
-    p = argparse.ArgumentParser(description="NeverRender Labs v3.1 Zero-Phase STFT Wiener Mastering Engine")
+    p = argparse.ArgumentParser(description="NeverRender Labs v3.2 Zero-Phase STFT Wiener & Silk-Tape Mastering Engine")
     p.add_argument("--stems-dir", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--lossless-ref", default="", help="Optional lossless stereo WAV to project Wiener masks onto")
     p.add_argument("--light-master", action="store_true", help="Force Light Mastering preset (auto-enabled if --lossless-ref > -13.2 LUFS)")
     p.add_argument("--club-master", action="store_true", help="Force full Club Mastering preset even on loud references")
+    p.add_argument("--silk-tape", action="store_true", help="Enable Silk Analog Warmth stage (enabled by default alongside --light-master)")
+    p.add_argument("--no-silk-tape", action="store_true", help="Disable Silk Analog Warmth stage and use symmetric tanh")
     p.add_argument("--target-lufs", type=float, default=None)
     p.add_argument("--ceiling", type=float, default=None)
     p.add_argument("--vox-gain", type=float, default=None)
