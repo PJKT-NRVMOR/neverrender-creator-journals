@@ -1,24 +1,25 @@
 # 05 // Audio & DSP Mastering Toolkit
 
-Client-agnostic audio mastering utilities built on `ffmpeg` (`libavfilter`) and `numpy` for 4-stem separated mixes (`vocals`, `drums`, `bass`, `other`).
+Client-agnostic, 100% zero-phase audio mastering utilities built on `numpy` and `ffmpeg` for 4-stem separated mixes (`vocals`, `drums`, `bass`, `other`).
 
-## `master_4stem_vocal_pocket.py`
+## `master_4stem_vocal_pocket.py` (v3)
 
-Rebuilds and masters a 4-stem mix with:
-- Zero-phase raised-cosine FFT band splitting (`800 Hz - 4.8 kHz` on `other`, `1.2 kHz - 4.0 kHz` on `drums`).
-- Real-time vocal-envelope follower (`15 ms` attack / `180 ms` release) that carves a dynamic spectral pocket out of competing instruments only while the lead vocal is active, snapping back to `100%` unity during intros, instrumental solos, and outros.
-- Two-stage vocal leveling (fast transient catch + optical lift), infrasonic high-pass filtering (`24-28 Hz`), iterative ITU-R BS.1770-4 / EBU R128 loudness locking, strict lookahead true-peak ceiling verification, and optional Magma spectrogram export.
+Zero-phase STFT Wiener projection & 2-stage pressurized mastering engine:
+- **Lossless STFT Wiener Projection (`--lossless-ref`):** Computes soft STFT magnitude masks (`nperseg=4096, hop=1024, power=1.6`) from separated stems and projects them onto a lossless stereo WAV so sub-bass weight and `10-18 kHz` air are preserved with zero AAC comb loss.
+- **Strictly Zero-Phase Filtering (`0.000 ms` stem arrival split):** All EQ bands and crossovers operate as strictly real, positive frequency-domain transfer functions (zero polarity flip, exact input sample count, `0-sample` lag).
+- **Upright Stereo Pyramid (M/S):** Mono-anchors Side energy below `150 Hz`, locks `250-2000 Hz` center correlation (`>= +0.65`), and opens a gentle Side-only high-shelf halo above `6.5 kHz`.
+- **2-Stage Pressurized Master Bus:** Slow-attack (`25 ms`) / fast-auto-release (`65 ms`) stereo-linked bus compressor -> exact Newton-calibrated symmetric `tanh` soft-clipper (`1.5 dB` peak shave) -> `4x` FFT-oversampled centered zero-lag true-peak limiter.
 
 ### Example
 
 ```bash
 python master_4stem_vocal_pocket.py \
   --stems-dir "./track_stems" \
-  --out "./track_master.wav" \
-  --target-lufs -13.2 \
-  --ceiling -1.0 \
-  --vox-gain 1.8 \
-  --duck-other-db -2.5 \
-  --duck-drums-db -1.1 \
-  --spectrogram "./track_magma.png"
+  --lossless-ref "./lossless_mix.wav" \
+  --out "./track_master_v3.wav" \
+  --target-lufs -11.8 \
+  --ceiling -2.3 \
+  --vox-gain 2.2 \
+  --duck-other-db -2.4 \
+  --duck-drums-db -1.0
 ```
