@@ -22,3 +22,24 @@ python master_4stem_vocal_pocket.py \
   --lossless-ref "./lossless_mix.wav" \
   --out "./track_master_v3_2_silk.wav"
 ```
+
+## `stft_forensic_stem_repair.py` (v4.1 // Neon xHigh STFT Stem Rescue)
+
+Zero-phase dual-resolution STFT diffusion de-smear and macro-arc rescue utility built for Area 33 Episode 05:
+- **Lossless Beauty-Pass Wiener Projection:** Projects separated 4-stem masks onto the unsplit lossless WAV (`0-sample` lag, positive `+1` polarity).
+- **Dual-Resolution Diffusion Scrub:** `1024`-pt transient-vs-wash suppressor on `drums` (`>1.2 kHz`) + `4096`-pt harmonic-peak vs. broadband-fizz de-hazer on `other` (`>1.5 kHz`, crossfaded to `25%` wet inside solo windows).
+- **Windowed `2-8 kHz` Coherence Guard & Macro-Arc Envelopes:** Locks dense chorus collisions (`>= 0.62` coherence) without flattening verse or solo stereo width, carves `-2.1 dB` verse instrument pockets, preserves acoustic codas verbatim, and finishes through a `4x` FFT-oversampled zero-lag `-1.20 dBTP` limiter (`-14.0 LUFS`).
+
+### Example
+
+```bash
+python stft_forensic_stem_repair.py \
+  --stems-dir "./track_stems" \
+  --lossless-ref "./raw_beauty_pass.wav" \
+  --out "./track_repaired_v4_1.wav" \
+  --verse-windows "12,30;86,104" \
+  --solo-windows "66,86" \
+  --smear-windows "54,66;130,142" \
+  --coda-window "151,165.4" \
+  --micro-pocket "132.2,135.8"
+```
