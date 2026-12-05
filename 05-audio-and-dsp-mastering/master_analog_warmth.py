@@ -338,7 +338,7 @@ def apply_2inch_oxide_warmth(stereo: np.ndarray, drive: float = 1.40, bias: floa
             y_out[d0:d1] = seg_out[v0:v1]
         pos += hop
 
-    y_clean = apply_zero_phase_eq(y_out, [("hp_filtfilt", 18.0, 2), ("lp", 18500.0, 4)], sr=sr, zero_dc=True)
+    y_clean = apply_zero_phase_eq(y_out, [("hp_filtfilt", 18.0, 2), ("lp", 20500.0, 4)], sr=sr, zero_dc=True)
     return y_clean - np.mean(y_clean, axis=0, keepdims=True)
 
 
@@ -502,19 +502,20 @@ def run_analog_warmth(args):
     other_full = apply_zero_phase_eq(stems["other"], [("hp", 24.0, 2)], sr=SR, zero_dc=True)
     other = (1.0 - open_mask) * other_hpf + open_mask * other_full
 
-    # 4. Vocals (preacher baritone + Memphis gospel choir): chest warmth + feather LA-2A kiss + gentle de-esser
+    # 4. Vocals (preacher baritone + Memphis gospel choir): chest warmth + open top + feather LA-2A kiss
     vox = apply_zero_phase_eq(stems["vocal"], [
         ("hp", 70.0, 2),
         ("bell", 190.0, +0.6, 1.0),
         ("bell", 600.0, -0.6, 1.4),
+        ("bell", 3200.0, +0.4, 0.9),
     ], sr=SR, zero_dc=True)
-    vox = gentle_deesser(vox, sr=SR, max_cut_db=-1.4)
+    vox = gentle_deesser(vox, sr=SR, max_cut_db=-1.0)
     vox, _, vox_max_gr = bus_compressor(vox, thresh_db=-16.0, ratio=1.5, attack_ms=16.0, release_ms=105.0, knee_db=5.5, sr=SR)
     vox *= db2lin(0.40)
 
     mix = vox + drums + bass + other
 
-    # 5. Master Bus 15-ips Studer A800 Warmth EQ (M/S)
+    # 5. Master Bus 15-ips Studer A800 Warmth + Open Neve/Baxandall Air EQ (M/S)
     M = 0.5 * (mix[:, 0] + mix[:, 1])
     S = 0.5 * (mix[:, 0] - mix[:, 1])
     M = apply_zero_phase_eq(np.stack([M, M], axis=1), [
@@ -522,11 +523,11 @@ def run_analog_warmth(args):
         ("bell", 52.0, +1.1, 0.85),
         ("bell", 165.0, +0.7, 0.75),
         ("bell", 410.0, -0.6, 0.90),
-        ("highshelf", 5500.0, -0.5, 0.70),
+        ("highshelf", 8500.0, args.mid_air_db, 0.65),
     ], sr=SR)[:, 0]
     S = apply_zero_phase_eq(np.stack([S, S], axis=1), [
         ("hp", 140.0, 3),
-        ("highshelf", 6500.0, +0.7, 0.75),
+        ("highshelf", 6800.0, args.side_air_db, 0.70),
     ], sr=SR)[:, 0]
     mix_ms = np.stack([M + S, M - S], axis=1)
 
@@ -540,7 +541,7 @@ def run_analog_warmth(args):
             break
         th += (bus_max_gr - 0.90) * 2.2
 
-    warm_bus = apply_2inch_oxide_warmth(comped, drive=args.oxide_drive, bias=args.oxide_bias, wet_mix=args.oxide_wet, hf_silk_max=0.13, sr=SR, os_factor=4)
+    warm_bus = apply_2inch_oxide_warmth(comped, drive=args.oxide_drive, bias=args.oxide_bias, wet_mix=args.oxide_wet, hf_silk_max=args.hf_silk_max, sr=SR, os_factor=4)
 
     # 7. Subtle Sun Studio wooden-room Blumlein width bloom (Other-only reflections, <-330 dB mono fold-down!)
     bus_scale = math.sqrt(float(np.mean(warm_bus ** 2)) + 1e-12) / (math.sqrt(float(np.mean(lossless_raw ** 2)) + 1e-12))
@@ -593,9 +594,12 @@ def main():
     p.add_argument("--oxide-drive", type=float, default=1.40)
     p.add_argument("--oxide-bias", type=float, default=-0.18)
     p.add_argument("--oxide-wet", type=float, default=0.52)
-    p.add_argument("--room-side-db", type=float, default=1.25)
-    p.add_argument("--room-haas-g1", type=float, default=0.080)
-    p.add_argument("--room-haas-g2", type=float, default=0.048)
+    p.add_argument("--hf-silk-max", type=float, default=0.04)
+    p.add_argument("--mid-air-db", type=float, default=0.95)
+    p.add_argument("--side-air-db", type=float, default=1.80)
+    p.add_argument("--room-side-db", type=float, default=1.65)
+    p.add_argument("--room-haas-g1", type=float, default=0.095)
+    p.add_argument("--room-haas-g2", type=float, default=0.056)
     run_analog_warmth(p.parse_args())
 
 
