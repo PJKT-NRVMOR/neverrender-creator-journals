@@ -71,3 +71,10 @@ python master_v5_hybrid_analog.py \
   --open-low-windows "0.0,10.8;33.8,44.0;134.2,159.93" \
   --coda-window "147.0,159.93"
 ```
+
+## `master_analog_warmth.py` (v1.0 // Sun Studio 2-Inch Analog Warmth Engine)
+
+Dedicated organic / live-room / blues-gospel 4-stem mastering utility with zero STFT diffusion carving so acoustic harmonica breath, clawhammer banjo transients, Hammond B3, and live choir stay 100% intact:
+- **Lossless Wiener Projection & Zero DC:** Strips upstream DC (`20 Hz` zero-phase HPF) before `4096`-pt lossless Wiener stem projection (`0-sample` lag, `0.000000%` DC).
+- **15-ips Studer A800 & Asymmetric Triode Oxide Glow:** Gentle wooden Pultec bass/drum hug (`+1.1 dB @ 52-58 Hz`), breakdown-aware `other` low-end cleanup (`--open-low-windows`), feather-light `1.4:1` Fairchild bus glue (`~0.9 dB` peak GR), `4x` FFT-oversampled asymmetric triode/2-inch oxide even-harmonic warmth (`drive=1.40, bias=-0.18, wet=52%`), and dynamic `3.8-9.5 kHz` oxide HF silk smoothing.
+- **Subtle Mono-Safe Sun Studio Wood Room:** Light `1025`-tap Kaiser `190 Hz` Side bloom + `Other`-only `4.5 ms / 7.9 ms` Blumlein wooden-room reflections (`<-330 dB` mono fold-down error), finished through a `4x` zero-lag `-1.20 dBTP` limiter (`-12.5 LUFS` default + optional `--matched-out` A/B reference).
