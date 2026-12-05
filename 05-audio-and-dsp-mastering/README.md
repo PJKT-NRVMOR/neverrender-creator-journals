@@ -44,11 +44,12 @@ python stft_forensic_stem_repair.py \
   --micro-pocket "132.2,135.8"
 ```
 
-## `master_v5_hybrid_analog.py` (v5.0 // Hybrid Forensic & Silk-Analog Mastering Engine)
+## `master_v5_hybrid_analog.py` (v5.2 // Hybrid Forensic, Silk-Analog & Firm Bass Pop Engine)
 
-Combines `v3.2` Silk-Oxide analog glue with `v4.1` forensic STFT stem repair plus context-aware musical automation:
+Combines `v3.2` Silk-Oxide analog glue with `v4.1` forensic STFT stem repair plus context-aware musical automation and RMS-locked low-end firmness:
 - **Pre-Projection DC Clearance & Auto-Lag Alignment:** Strips upstream DC bias (`20 Hz` zero-phase HPF + mean removal) and auto-verifies sample lag before `4096`-pt STFT Wiener projection (`-92 dB` null fidelity).
 - **Breakdown-Aware Stem Cleanup & Choir-Safe Chorus Stabilization:** Opens `other` low-end HPF back to full-range during drums/bass breakdown windows (`--open-low-windows`), applies `1024`-pt drum transient-vs-wash and `4096`-pt `other` harmonic de-haze (dialed back in solos, bypassed in acoustic codas), and tightens `other` Side haze (`1.5-7.5 kHz`) during choruses while keeping wide stereo choir vocals untouched.
+- **RMS-Locked Firm Bass Pop (`--firm-bass-pop`):** Splits bass at `115 Hz` (strictly mono below `180 Hz`, `32 Hz` subsonic HPF), clamps sub-band dynamics (`3.5:1`), carves a `3 ms / 58 ms` kick-triggered dynamic sub pocket (`-3.4 dB` default), applies a dual-envelope zero-phase transient shaper (`+3.2 dB` note onset pop / `-1.4 dB` sustain tail tightening), adds `4x` oversampled asymmetric tube/transformer harmonics strictly band-limited to `165-1450 Hz` (zero sub bloat), and locks active bass RMS to `0.0 dB` unity parity.
 - **Zero-Phase Dynamic De-Esser & Vocal Pocket:** Relative-ratio `6.8-10.5 kHz` zero-phase de-esser, gentle `1.7:1` vocal glue, dynamic sidechain pocket on `other`/`drums`, and optional `--chorus-bloom-db` + `--verse-pocket-db` macro-arc shaping.
 - **Dual-Target Loudness Calibration (`--matched-out`):** Renders both a commercial release master (default `-12.0 LUFS / -1.00 dBTP`) and an optional loudness-matched A/B reference (`0.000000%` DC, `0-sample` lag) in a single pass.
 

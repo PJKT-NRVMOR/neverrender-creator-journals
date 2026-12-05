@@ -514,6 +514,150 @@ def measure_ebur128(wav_path: str):
     )
 
 
+def bass_firm_and_pop(bass: np.ndarray, drums: np.ndarray, sr: int = SR, sub_xover_hz: float = 115.0, kick_duck_db: float = -3.4, attack_boost_db: float = 3.2, sustain_cut_db: float = -1.4, harm_wet: float = 0.28, os_factor: int = 4) -> tuple:
+    """Zero-phase RMS-locked tight & firm bass sculptor (no extra bass loudness):
+      1. Clean 32 Hz subsonic HPF + strict mono anchor (<180 Hz).
+      2. Split-band sub (<115 Hz) firm 3.5:1 leveling + kick-triggered dynamic sub-ducking (3ms/58ms).
+      3. Dual-envelope zero-phase transient shaper (+attack pop, tighter sustain tail).
+      4. 4x FFT-oversampled asymmetric tube/transformer harmonic bark (160-1400 Hz only, zero sub bloat).
+      5. Strict active-RMS unity gain lock to input bass so perceived firmness/pop rises with 0.0 dB loudness bloat.
+    """
+    n = len(bass)
+    # Measure input active RMS (> -38 dBFS) so output stays strictly loudness-matched!
+    step_m = 480
+    nb_m = n // step_m
+    in_blk = np.sqrt(np.mean(bass[:nb_m * step_m].reshape(nb_m, step_m, 2) ** 2, axis=(1, 2)) + 1e-12)
+    act_mask = in_blk > db2lin(-38.0)
+    in_rms = math.sqrt(float(np.mean(in_blk[act_mask] ** 2)) + 1e-12) if np.any(act_mask) else math.sqrt(float(np.mean(bass ** 2)) + 1e-12)
+
+    # 1. Clean subsonic sag & anchor low bass dead-center mono
+    b_clean = apply_zero_phase_eq(bass, [
+        ("hp", 32.0, 3),
+        ("bell", 56.0, -0.8, 1.5),
+        ("bell", 92.0, +0.9, 1.1),
+        ("bell", 195.0, +0.7, 1.1),
+    ], sr=sr, zero_dc=True)
+    bM = 0.5 * (b_clean[:, 0] + b_clean[:, 1])
+    bS = 0.5 * (b_clean[:, 0] - b_clean[:, 1])
+    bS_hi = apply_zero_phase_eq(np.stack([bS, bS], axis=1), [("hp", 180.0, 4)], sr=sr)[:, 0]
+    b_mono = np.stack([bM + bS_hi, bM - bS_hi], axis=1)
+
+    # 2. Zero-phase split into Sub (<sub_xover_hz) and Body (>=sub_xover_hz)
+    nfft = 1 << (n - 1).bit_length()
+    freqs = np.fft.rfftfreq(nfft, 1.0 / sr)
+    w_lp = 1.0 / (1.0 + (freqs / sub_xover_hz) ** 8)
+    w_hp = 1.0 - w_lp
+    b_sub = np.empty_like(b_mono)
+    b_body = np.empty_like(b_mono)
+    for ch in range(2):
+        X = np.fft.rfft(b_mono[:, ch], n=nfft)
+        b_sub[:, ch] = np.fft.irfft(X * w_lp, n=nfft)[:n]
+        b_body[:, ch] = np.fft.irfft(X * w_hp, n=nfft)[:n]
+
+    # 2A. Firm 3.5:1 sub rail leveling (zero bloated notes, rock-solid floor)
+    sub_rms_db = 20.0 * math.log10(math.sqrt(float(np.mean(b_sub ** 2)) + 1e-12))
+    b_sub_firm, sub_avg_gr, sub_max_gr = bus_compressor(
+        b_sub, thresh_db=sub_rms_db - 2.0, ratio=3.5, attack_ms=8.0, release_ms=65.0, knee_db=4.0, sr=sr
+    )
+    # Restore sub band average energy after firm leveling
+    sub_scale = math.sqrt(float(np.mean(b_sub ** 2)) + 1e-12) / (math.sqrt(float(np.mean(b_sub_firm ** 2)) + 1e-12))
+    b_sub_firm *= min(sub_scale, db2lin(2.5))
+
+    # 2B. Kick-triggered dynamic sub-ducking (25-110 Hz kick hits carve a razor pocket in Bass_Sub!)
+    kick_sig = fft_bandpass(drums, 28.0, 110.0, sr=sr, trans_hz=12.0)
+    kick_mono = 0.5 * (kick_sig[:, 0] + kick_sig[:, 1])
+    k_env = smooth_envelope(kick_mono, sr=sr, attack_ms=3.0, release_ms=58.0, step=16)
+    k_db = 20.0 * np.log10(k_env + 1e-12)
+    # Adaptive kick threshold based on 80th percentile of active kick hits
+    k_act = k_db[k_db > -36.0]
+    k_thr = float(np.percentile(k_act, 55)) if len(k_act) > 20 else -24.0
+    k_trig = np.clip((k_db - k_thr) / 8.0, 0.0, 1.0) ** 1.15
+    b_sub_ducked = b_sub_firm * db2lin(kick_duck_db * k_trig)[:, None]
+
+    # 3. Dual-envelope zero-phase transient shaper on combined bass (+attack pop, -sustain overhang)
+    b_recomb = b_sub_ducked + b_body
+    b_det = 0.5 * (b_recomb[:, 0] + b_recomb[:, 1])
+    env_fast = smooth_envelope(b_det, sr=sr, attack_ms=4.0, release_ms=24.0, step=16)
+    env_slow = smooth_envelope(b_det, sr=sr, attack_ms=32.0, release_ms=140.0, step=16)
+    # Positive ratio = crisp note onset/attack; negative = steady sustain tail
+    diff_db = 20.0 * np.log10((env_fast + 1e-6) / (env_slow + 1e-6))
+    att_act = np.clip(diff_db / 5.0, 0.0, 1.0)
+    sus_act = np.clip(-diff_db / 4.5, 0.0, 1.0) * np.clip((20.0 * np.log10(env_slow + 1e-12) - (-38.0)) / 10.0, 0.0, 1.0)
+    # Apply attack pop mostly to upper-bass/body + gentle punch to sub so sub stays phase-clean
+    g_att_body = db2lin(attack_boost_db * att_act)
+    g_att_sub = db2lin((0.45 * attack_boost_db) * att_act)
+    g_sus = db2lin(sustain_cut_db * sus_act)
+    b_shaped = b_sub_ducked * (g_att_sub * g_sus)[:, None] + b_body * (g_att_body * g_sus)[:, None]
+
+    # 4. 4x Oversampled Asymmetric Tube / Transformer Harmonic Exciter (65-280 Hz -> 160-1400 Hz bark!)
+    src_band = fft_bandpass(b_shaped, 65.0, 280.0, sr=sr, trans_hz=20.0)
+    pk_s = float(np.max(np.abs(src_band))) + 1e-12
+    x_norm = src_band / pk_s
+    drive, bias = 2.8, -0.22
+    slope0 = drive * (1.0 - math.tanh(drive * bias) ** 2)
+    tbias = math.tanh(drive * bias)
+
+    chunk, ov = 1 << 18, 4096
+    hop = chunk - 2 * ov
+    harm_raw = np.zeros_like(x_norm)
+
+    def up(v):
+        m = len(v)
+        X = np.fft.rfft(v)
+        Xo = np.zeros(m * os_factor // 2 + 1, dtype=np.complex128)
+        Xo[:len(X)] = X
+        return np.fft.irfft(Xo, n=m * os_factor) * os_factor
+
+    def dn(vo):
+        m = len(vo) // os_factor
+        return np.fft.irfft(np.fft.rfft(vo)[:m // 2 + 1] / os_factor, n=m)
+
+    pos = 0
+    first = True
+    while pos < n:
+        s0, s1 = max(0, pos - ov), min(n, pos + hop + ov)
+        seg = x_norm[s0:s1]
+        m = len(seg)
+        pad_r = (8 - (m % 8)) % 8
+        seg_p = np.pad(seg, ((0, pad_r), (0, 0)), mode="edge") if pad_r else seg
+        chs = []
+        for ch in range(2):
+            xo = up(seg_p[:, ch])
+            ys = (np.tanh(drive * (xo + bias)) - tbias) / slope0
+            chs.append(dn(ys - xo)[:m])  # Pure generated harmonics delta only!
+        seg_out = np.stack(chs, axis=1)
+        v0, v1 = pos - s0, min(m, (pos - s0) + hop)
+        d0, d1 = pos, pos + (v1 - v0)
+        if first:
+            harm_raw[d0:d1] = seg_out[v0:v1]
+            first = False
+        else:
+            xf = min(ov // 2, d0, v0)
+            if xf > 0:
+                w = 0.5 * (1.0 - np.cos(np.pi * np.arange(xf) / xf))[:, None]
+                harm_raw[d0 - xf:d0] = harm_raw[d0 - xf:d0] * (1.0 - w) + seg_out[v0 - xf:v0] * w
+            harm_raw[d0:d1] = seg_out[v0:v1]
+        pos += hop
+
+    # Band-limit harmonics strictly to 165-1400 Hz with presence bark around 420-750 Hz (ZERO sub bloat!)
+    harm_clean = apply_zero_phase_eq(harm_raw * pk_s, [
+        ("hp", 165.0, 3),
+        ("lp", 1450.0, 3),
+        ("bell", 480.0, +2.5, 0.9),
+        ("bell", 820.0, +1.5, 1.1),
+    ], sr=sr, zero_dc=True)
+    # Emphasize harmonics even harder on note attacks so each bass note POPS cleanly
+    b_out = b_shaped + harm_clean * (harm_wet * (0.75 + 0.65 * att_act))[:, None]
+    b_out = apply_zero_phase_eq(b_out, [("hp", 30.0, 2)], sr=sr, zero_dc=True)
+
+    # 5. Strict active-RMS unity gain lock (0.0 dB loudness bloat — purely tighter & firmer!)
+    out_blk = np.sqrt(np.mean(b_out[:nb_m * step_m].reshape(nb_m, step_m, 2) ** 2, axis=(1, 2)) + 1e-12)
+    out_rms = math.sqrt(float(np.mean(out_blk[act_mask] ** 2)) + 1e-12) if np.any(act_mask) else math.sqrt(float(np.mean(b_out ** 2)) + 1e-12)
+    b_out *= (in_rms / (out_rms + 1e-12))
+
+    return b_out, {"SubMaxGR_dB": round(sub_max_gr, 2), "KickDuckMax_dB": round(abs(kick_duck_db) * float(np.max(k_trig)), 2)}
+
+
 def master_v5(args):
     lossless_raw = load_stereo_raw(args.lossless_ref)
     N = len(lossless_raw)
@@ -540,24 +684,45 @@ def master_v5(args):
     drums = stft_transient_vs_wash_drums(stems["drum"], sr=SR, min_hz=1400.0, wash_cut_db=args.drum_wash_cut_db, attack_boost_db=0.9)
     drums = apply_zero_phase_eq(drums, [
         ("hp", 26.0, 2),
-        ("bell", 58.0, +0.7, 1.2),
-        ("bell", 110.0, +1.0, 1.2),
+        ("bell", 54.0, +0.8, 1.3),
+        ("bell", 108.0, +1.1, 1.2),
         ("bell", 380.0, -0.7, 1.3),
         ("bell", 3100.0, +0.9, 1.2),
     ], sr=SR)
+    if args.firm_bass_pop:
+        # Tighten kick sub overhang slightly so kick hits dry & fast right into the ducked bass pocket
+        d_lo = fft_bandpass(drums, 28.0, 125.0, sr=SR, trans_hz=15.0)
+        d_det = 0.5 * (d_lo[:, 0] + d_lo[:, 1])
+        df = smooth_envelope(d_det, sr=SR, attack_ms=2.5, release_ms=18.0, step=16)
+        ds = smooth_envelope(d_det, sr=SR, attack_ms=24.0, release_ms=110.0, step=16)
+        ddiff = 20.0 * np.log10((df + 1e-6) / (ds + 1e-6))
+        d_att = np.clip(ddiff / 4.5, 0.0, 1.0)
+        d_sus = np.clip(-ddiff / 4.0, 0.0, 1.0) * np.clip((20.0 * np.log10(ds + 1e-12) - (-38.0)) / 10.0, 0.0, 1.0)
+        drums = (drums - d_lo) + d_lo * db2lin(1.2 * d_att - 0.8 * d_sus)[:, None]
 
-    # Stage 1B: Bass (kick sub pocket + analog upper-bass growl translation)
-    bass = apply_zero_phase_eq(stems["bass"], [
-        ("hp", 28.0, 2),
-        ("bell", 56.0, -1.0, 1.4),
-        ("bell", 92.0, +1.0, 1.1),
-        ("bell", 215.0, +0.8, 1.1),
-    ], sr=SR)
-    # Subtle analog upper-bass harmonic density (80-600 Hz)
-    b_mid = fft_bandpass(bass, 80.0, 600.0, sr=SR, trans_hz=35.0)
-    b_pk = float(np.max(np.abs(b_mid))) + 1e-12
-    b_sat = b_pk * np.tanh(1.6 * (b_mid / b_pk)) / 1.6
-    bass = bass + 0.14 * (b_sat - b_mid)
+    # Stage 1B: Bass (either classic analog shelf or v5.2 Firm Bass Pop zero-loudness-bloat chain)
+    bass_meta = {}
+    if args.firm_bass_pop:
+        bass, bass_meta = bass_firm_and_pop(
+            stems["bass"], drums, sr=SR,
+            sub_xover_hz=115.0,
+            kick_duck_db=args.bass_kick_duck_db,
+            attack_boost_db=args.bass_attack_db,
+            sustain_cut_db=args.bass_sustain_db,
+            harm_wet=args.bass_harm_wet,
+            os_factor=4,
+        )
+    else:
+        bass = apply_zero_phase_eq(stems["bass"], [
+            ("hp", 28.0, 2),
+            ("bell", 56.0, -1.0, 1.4),
+            ("bell", 92.0, +1.0, 1.1),
+            ("bell", 215.0, +0.8, 1.1),
+        ], sr=SR)
+        b_mid = fft_bandpass(bass, 80.0, 600.0, sr=SR, trans_hz=35.0)
+        b_pk = float(np.max(np.abs(b_mid))) + 1e-12
+        b_sat = b_pk * np.tanh(1.6 * (b_mid / b_pk)) / 1.6
+        bass = bass + 0.14 * (b_sat - b_mid)
 
     # Stage 1C: Other (4096-pt de-haze, breakdown-aware HPF, Chorus-only Side haze trim, Solo spotlight)
     other_clean = stft_harmonic_dehaze_other(
@@ -717,9 +882,9 @@ def master_v5(args):
             "LagDelta": len(lim) - N,
         }
         results.append(info)
-        print(f"Mastered v5.0: {out_path}")
+        print(f"Mastered v5.2{' [FIRM-BASS-POP]' if args.firm_bass_pop else ''}: {out_path}")
         print(f"  EBU R128 : {lufs:.2f} LUFS (target {tgt_lufs:.2f}) | LRA {lra:.2f} LU | TP {tp:+.2f} dBTP | Crest {pk_db - rms_db:.2f} dB")
-        print(f"  Dynamics : VoxMaxGR {vox_max_gr:.2f} dB | BusMaxGR {bus_max_gr:.2f} dB | LimiterMaxGR {lim_gr_max:.2f} dB")
+        print(f"  Dynamics : VoxMaxGR {vox_max_gr:.2f} dB | BusMaxGR {bus_max_gr:.2f} dB | LimiterMaxGR {lim_gr_max:.2f} dB" + (f" | BassSubGR {bass_meta.get('SubMaxGR_dB',0):.2f} dB | KickDuck {bass_meta.get('KickDuckMax_dB',0):.2f} dB" if bass_meta else ""))
         print(f"  Integrity: N={len(lim)} (delta {len(lim)-N}) | DC=({dc_l:+.6f}%, {dc_r:+.6f}%)")
 
     if args.report_json:
@@ -761,6 +926,11 @@ def main():
     p.add_argument("--oxide-drive", type=float, default=1.22)
     p.add_argument("--oxide-bias", type=float, default=-0.13)
     p.add_argument("--oxide-wet", type=float, default=0.40)
+    p.add_argument("--firm-bass-pop", action="store_true", help="Enable RMS-locked tight/firm bass pop chain (sub leveler, kick sub-duck, transient pop, 4x harmonics)")
+    p.add_argument("--bass-kick-duck-db", type=float, default=-3.4)
+    p.add_argument("--bass-attack-db", type=float, default=3.2)
+    p.add_argument("--bass-sustain-db", type=float, default=-1.4)
+    p.add_argument("--bass-harm-wet", type=float, default=0.28)
     p.add_argument("--report-json", default="")
     master_v5(p.parse_args())
 
