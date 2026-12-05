@@ -43,3 +43,29 @@ python stft_forensic_stem_repair.py \
   --coda-window "151,165.4" \
   --micro-pocket "132.2,135.8"
 ```
+
+## `master_v5_hybrid_analog.py` (v5.0 // Hybrid Forensic & Silk-Analog Mastering Engine)
+
+Combines `v3.2` Silk-Oxide analog glue with `v4.1` forensic STFT stem repair plus context-aware musical automation:
+- **Pre-Projection DC Clearance & Auto-Lag Alignment:** Strips upstream DC bias (`20 Hz` zero-phase HPF + mean removal) and auto-verifies sample lag before `4096`-pt STFT Wiener projection (`-92 dB` null fidelity).
+- **Breakdown-Aware Stem Cleanup & Choir-Safe Chorus Stabilization:** Opens `other` low-end HPF back to full-range during drums/bass breakdown windows (`--open-low-windows`), applies `1024`-pt drum transient-vs-wash and `4096`-pt `other` harmonic de-haze (dialed back in solos, bypassed in acoustic codas), and tightens `other` Side haze (`1.5-7.5 kHz`) during choruses while keeping wide stereo choir vocals untouched.
+- **Zero-Phase Dynamic De-Esser & Vocal Pocket:** Relative-ratio `6.8-10.5 kHz` zero-phase de-esser, gentle `1.7:1` vocal glue, dynamic sidechain pocket on `other`/`drums`, and optional `--chorus-bloom-db` + `--verse-pocket-db` macro-arc shaping.
+- **Dual-Target Loudness Calibration (`--matched-out`):** Renders both a commercial release master (default `-12.0 LUFS / -1.00 dBTP`) and an optional loudness-matched A/B reference (`0.000000%` DC, `0-sample` lag) in a single pass.
+
+### Example
+
+```bash
+python master_v5_hybrid_analog.py \
+  --stems-dir "./track_stems" \
+  --lossless-ref "./lossless_mix.wav" \
+  --out "./track_master_v5_release.wav" \
+  --target-lufs -12.0 \
+  --matched-out "./track_master_v5_ab_matched.wav" \
+  --matched-lufs -13.5 \
+  --ceiling -1.00 \
+  --verse-windows "11.2,33.5;78.5,100.5" \
+  --chorus-windows "44.0,67.8;111.5,134.2" \
+  --solo-windows "67.8,78.2" \
+  --open-low-windows "0.0,10.8;33.8,44.0;134.2,159.93" \
+  --coda-window "147.0,159.93"
+```

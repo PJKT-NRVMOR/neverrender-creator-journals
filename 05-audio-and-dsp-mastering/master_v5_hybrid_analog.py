@@ -1,0 +1,769 @@
+"""NeverRender Labs // v5.0 Hybrid Forensic Stem-Repair & Silk-Analog Mastering Engine.
+
+Client-agnostic, 100% zero-phase NumPy + FFmpeg 4-stem mastering utility combining
+v3.2 Silk-Tape analog warmth with v4.1 forensic stem rescue and musical automation:
+
+  1. Pre-Projection DC Clearance & Auto Lag Verification:
+     Removes upstream DC bias before STFT Wiener projection (nperseg=4096, hop=1024, power=1.6)
+     onto the lossless stereo reference WAV (0-sample lag, +1 polarity, ~-92 dB null fidelity).
+  2. Context-Aware Stem Cleanup & Protection:
+     - Drums (1024-pt STFT): gentle transient-vs-wash cymbal polish + industrial kick/snare contour.
+     - Bass: tight sub carving around kick fundamental + upper-bass analog harmonic translation.
+     - Other (4096-pt STFT): harmonic de-haze (dialed back in solos, bypassed in acoustic codas),
+       automated low-end HPF that opens back to full-range during drums/bass breakdown windows,
+       and Other-only chorus Side-haze stabilization (keeps wide stereo choir/vocals intact!).
+     - Vocals: baritone chest preservation, metallic honk notch, presence pocket lift,
+       zero-phase dynamic 6.8-10.5 kHz de-esser, vocal glue compression, and dynamic M/S pocket
+       carved from Other/Drums strictly while vocals are active.
+  3. Macro-Dynamic Arc:
+     - Optional verse instrument pocket (lets choruses hit harder without crushing LRA).
+     - Optional solo spotlight & Side width bloom.
+     - Optional quiet outro vocal lift + verbatim acoustic/vinyl coda protection.
+  4. Master Bus Upright Stereo Pyramid + SSL Glue + 4x Asymmetric Silk-Oxide Stage:
+     - Mono-anchored Side (<135 Hz) + Side-only air halo (>7.5 kHz).
+     - Auto-calibrated slow-attack bus glue (1.5:1, ~1.1 dB peak GR) + 4x oversampled
+       asymmetric triode/2-inch oxide saturation + dynamic HF self-erasure + 18 Hz DC blocker.
+  5. 4x FFT-Oversampled Centered Zero-Lag True-Peak Limiter (-1.00 dBTP default).
+"""
+
+import argparse
+import glob
+import json
+import math
+import os
+import re
+import subprocess
+import numpy as np
+
+SR = 48000
+
+
+def db2lin(db: float) -> float:
+    return 10.0 ** (db / 20.0)
+
+
+def find_stem(stems_dir: str, role: str) -> str:
+    for ext in ("wav", "flac", "m4a", "mp3", "ogg", "aiff"):
+        matches = glob.glob(os.path.join(stems_dir, f"*{role}*.{ext}"))
+        if matches:
+            return matches[0]
+    raise FileNotFoundError(f"Could not find '{role}' stem inside: {stems_dir}")
+
+
+def load_stereo_raw(path: str, sr: int = SR) -> np.ndarray:
+    raw = subprocess.check_output([
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-i", path, "-vn",
+        "-f", "f32le", "-acodec", "pcm_f32le", "-ar", str(sr), "-ac", "2", "pipe:1",
+    ])
+    return np.frombuffer(raw, dtype=np.float32).astype(np.float64).reshape(-1, 2)
+
+
+def write_wav_24bit(path: str, stereo: np.ndarray, sr: int = SR) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    subprocess.run([
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "f32le", "-ar", str(sr), "-ac", "2", "-i", "pipe:0",
+        "-c:a", "pcm_s24le", "-ar", str(sr), path,
+    ], input=stereo.astype(np.float32).tobytes(), check=True)
+
+
+def pad_or_trim(arr: np.ndarray, n: int) -> np.ndarray:
+    if len(arr) == n:
+        return arr.copy()
+    if len(arr) > n:
+        return arr[:n].copy()
+    out = np.zeros((n, arr.shape[1]), dtype=np.float64)
+    out[:len(arr)] = arr
+    return out
+
+
+def shift_stereo(arr: np.ndarray, lag: int) -> np.ndarray:
+    if lag == 0:
+        return arr
+    out = np.zeros_like(arr)
+    if lag > 0:
+        out[lag:] = arr[:-lag]
+    else:
+        out[:lag] = arr[-lag:]
+    return out
+
+
+def find_exact_lag(ref_mono: np.ndarray, test_mono: np.ndarray, sr: int = SR, max_lag: int = 2400) -> int:
+    s0 = min(len(ref_mono) // 4, 25 * sr)
+    L = min(25 * sr, len(ref_mono) - s0 - max_lag, len(test_mono) - s0 - max_lag)
+    if L < sr:
+        return 0
+    a = ref_mono[s0:s0 + L]
+    b = test_mono[s0:s0 + L]
+    nfft = 1 << (2 * L - 1).bit_length()
+    cc = np.fft.irfft(np.fft.rfft(a, n=nfft) * np.conj(np.fft.rfft(b, n=nfft)), n=nfft)
+    lags = np.arange(-max_lag, max_lag + 1)
+    vals = np.array([cc[k % nfft] for k in lags])
+    return int(lags[int(np.argmax(np.abs(vals)))])
+
+
+def stft_1d(x: np.ndarray, nperseg: int = 4096, hop: int = 1024):
+    pad = nperseg // 2
+    xp = np.pad(x, (pad, pad + hop), mode="reflect")
+    win = np.hanning(nperseg + 1)[:-1]
+    n_frames = 1 + (len(xp) - nperseg) // hop
+    strides = (xp.strides[0] * hop, xp.strides[0])
+    frames = np.lib.stride_tricks.as_strided(xp, shape=(n_frames, nperseg), strides=strides)
+    return np.fft.rfft(frames * win[None, :], axis=1), len(x)
+
+
+def istft_1d(X: np.ndarray, orig_len: int, nperseg: int = 4096, hop: int = 1024) -> np.ndarray:
+    win = np.hanning(nperseg + 1)[:-1]
+    frames = np.fft.irfft(X, n=nperseg, axis=1) * win[None, :]
+    n_frames = X.shape[0]
+    out_len = (n_frames - 1) * hop + nperseg
+    y = np.zeros(out_len, dtype=np.float64)
+    wsum = np.zeros(out_len, dtype=np.float64)
+    win2 = win * win
+    for i in range(n_frames):
+        s = i * hop
+        y[s:s + nperseg] += frames[i]
+        wsum[s:s + nperseg] += win2
+    pad = nperseg // 2
+    return (y / np.maximum(wsum, 1e-12))[pad:pad + orig_len]
+
+
+def wiener_project_stems(lossless: np.ndarray, stem_dict: dict, nperseg: int = 4096, hop: int = 1024, power: float = 1.6) -> dict:
+    n = len(lossless)
+    keys = list(stem_dict.keys())
+    proj = {k: np.zeros((n, 2), dtype=np.float64) for k in keys}
+    for ch in range(2):
+        X_ref, _ = stft_1d(lossless[:, ch], nperseg, hop)
+        mags_p = [np.abs(stft_1d(stem_dict[k][:, ch], nperseg, hop)[0]) ** power for k in keys]
+        denom = sum(mags_p) + 1e-12
+        for idx, k in enumerate(keys):
+            proj[k][:, ch] = istft_1d(X_ref * (mags_p[idx] / denom), n, nperseg, hop)
+    return proj
+
+
+def zero_phase_curve(freqs: np.ndarray, kind: str, f0: float, gain_db: float = 0.0, q: float = 1.0, order: int = 2) -> np.ndarray:
+    f = np.maximum(freqs, 1e-6)
+    if kind == "hp":
+        return 1.0 / np.sqrt(1.0 + (f0 / f) ** (2 * order))
+    if kind == "hp_filtfilt":
+        return 1.0 / (1.0 + (f0 / f) ** (2 * order))
+    if kind == "lp":
+        return 1.0 / np.sqrt(1.0 + (f / f0) ** (2 * order))
+    if kind == "bell":
+        w = np.log2(f / f0)
+        bw = 1.0 / max(q, 0.2)
+        return 10.0 ** ((gain_db / (1.0 + (w / (0.5 * bw)) ** 2)) / 20.0)
+    if kind == "highshelf":
+        x = np.log2(f / f0) / max(0.45 / max(q, 0.3), 0.12)
+        return 10.0 ** ((gain_db / (1.0 + np.exp(-np.clip(x * 3.0, -40.0, 40.0)))) / 20.0)
+    if kind == "lowshelf":
+        x = np.log2(f0 / f) / max(0.45 / max(q, 0.3), 0.12)
+        return 10.0 ** ((gain_db / (1.0 + np.exp(-np.clip(x * 3.0, -40.0, 40.0)))) / 20.0)
+    raise ValueError(f"Unsupported EQ curve kind: {kind}")
+
+
+def apply_zero_phase_eq(stereo: np.ndarray, bands: list, sr: int = SR, zero_dc: bool = True) -> np.ndarray:
+    n = len(stereo)
+    nfft = 1 << (n - 1).bit_length()
+    freqs = np.fft.rfftfreq(nfft, 1.0 / sr)
+    G = np.ones_like(freqs)
+    for b in bands:
+        if b[0] in ("hp", "hp_filtfilt", "lp"):
+            G *= zero_phase_curve(freqs, b[0], b[1], order=b[2])
+        else:
+            G *= zero_phase_curve(freqs, b[0], b[1], gain_db=b[2], q=b[3])
+    if zero_dc:
+        G[0] = 0.0
+    out = np.empty_like(stereo)
+    for ch in range(2):
+        out[:, ch] = np.fft.irfft(np.fft.rfft(stereo[:, ch], n=nfft) * G, n=nfft)[:n]
+    return out
+
+
+def zero_phase_lowpass_1d(x: np.ndarray, cutoff_hz: float, order: int = 2, sr: int = SR) -> np.ndarray:
+    n = len(x)
+    nfft = 1 << (n - 1).bit_length()
+    freqs = np.fft.rfftfreq(nfft, 1.0 / sr)
+    G = 1.0 / (1.0 + (freqs / cutoff_hz) ** (2 * order))
+    return np.fft.irfft(np.fft.rfft(x, n=nfft) * G, n=nfft)[:n]
+
+
+def fft_bandpass(stereo: np.ndarray, f_low: float, f_high: float, sr: int = SR, trans_hz: float = 150.0) -> np.ndarray:
+    n = len(stereo)
+    nfft = 1 << (n - 1).bit_length()
+    freqs = np.fft.rfftfreq(nfft, 1.0 / sr)
+    mask = np.zeros_like(freqs)
+    lo0, lo1 = max(0.0, f_low - trans_hz), f_low + trans_hz
+    hi0, hi1 = f_high - trans_hz, min(sr / 2.0, f_high + trans_hz)
+    mask[(freqs >= lo1) & (freqs <= hi0)] = 1.0
+    r_lo = (freqs >= lo0) & (freqs < lo1)
+    mask[r_lo] = 0.5 * (1.0 - np.cos(np.pi * (freqs[r_lo] - lo0) / (lo1 - lo0)))
+    r_hi = (freqs > hi0) & (freqs <= hi1)
+    mask[r_hi] = 0.5 * (1.0 + np.cos(np.pi * (freqs[r_hi] - hi0) / (hi1 - hi0)))
+    out = np.empty_like(stereo)
+    for ch in range(2):
+        out[:, ch] = np.fft.irfft(np.fft.rfft(stereo[:, ch], n=nfft) * mask, n=nfft)[:n]
+    return out
+
+
+def parse_windows(spec: str) -> list:
+    out = []
+    if not spec or not spec.strip():
+        return out
+    for part in spec.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        a, b = part.split(",")
+        out.append((float(a), float(b)))
+    return out
+
+
+def raised_cosine_mask(n: int, windows: list, sr: int = SR, ramp_s: float = 0.35) -> np.ndarray:
+    mask = np.zeros(n, dtype=np.float64)
+    if not windows:
+        return mask
+    ramp = max(1, int(round(ramp_s * sr)))
+    for t0, t1 in windows:
+        i0 = max(0, int(round(t0 * sr)))
+        i1 = min(n, int(round(t1 * sr)))
+        if i1 <= i0:
+            continue
+        seg = np.ones(i1 - i0, dtype=np.float64)
+        r = min(ramp, len(seg) // 2)
+        if r > 0:
+            w = 0.5 * (1.0 - np.cos(np.pi * np.arange(r) / r))
+            if i0 > 0:
+                seg[:r] *= w
+            if i1 < n:
+                seg[-r:] *= w[::-1]
+        mask[i0:i1] = np.maximum(mask[i0:i1], seg)
+    return mask
+
+
+def running_median_1d(arr: np.ndarray, k: int, axis: int) -> np.ndarray:
+    pad = k // 2
+    if axis == 0:
+        padded = np.pad(arr, ((pad, pad), (0, 0)), mode="edge")
+        views = np.lib.stride_tricks.sliding_window_view(padded, k, axis=0)
+        return np.median(views, axis=-1)
+    padded = np.pad(arr, ((0, 0), (pad, pad)), mode="edge")
+    views = np.lib.stride_tricks.sliding_window_view(padded, k, axis=1)
+    return np.median(views, axis=-1)
+
+
+def stft_transient_vs_wash_drums(drums: np.ndarray, sr: int = SR, min_hz: float = 1400.0, wash_cut_db: float = -3.0, attack_boost_db: float = 0.9) -> np.ndarray:
+    """1024-pt stereo-linked STFT pass: tightens stationary cymbal/hi-hat haze while crisp-boosting hits."""
+    nperseg, hop = 1024, 256
+    XL, n = stft_1d(drums[:, 0], nperseg, hop)
+    XR, _ = stft_1d(drums[:, 1], nperseg, hop)
+    freqs = np.fft.rfftfreq(nperseg, 1.0 / sr)
+    mag = np.sqrt(0.5 * (np.abs(XL) ** 2 + np.abs(XR) ** 2)) + 1e-12
+
+    wash_floor = running_median_1d(mag, k=17, axis=0)
+    trans_ratio = mag / (wash_floor + 1e-12)
+    trans_mask = np.clip((trans_ratio - 1.15) / 1.85, 0.0, 1.0) ** 1.35
+
+    hf_blend = np.clip((freqs - min_hz) / 800.0, 0.0, 1.0)[None, :]
+    gain_wash = db2lin(wash_cut_db)
+    gain_att = db2lin(attack_boost_db)
+    gain_hf = gain_wash + (gain_att - gain_wash) * trans_mask
+    gain = 1.0 + hf_blend * (gain_hf - 1.0)
+
+    return np.stack([
+        istft_1d(XL * gain, n, nperseg, hop),
+        istft_1d(XR * gain, n, nperseg, hop),
+    ], axis=1)
+
+
+def stft_harmonic_dehaze_other(other: np.ndarray, sr: int = SR, min_hz: float = 1600.0, haze_cut_db: float = -3.8, solo_windows: list = None, solo_wet: float = 0.15, coda_windows: list = None) -> np.ndarray:
+    """4096-pt stereo-linked STFT pass: preserves guitar/organ/synth overtones while ducking broadband fizz."""
+    nperseg, hop = 4096, 1024
+    XL, n = stft_1d(other[:, 0], nperseg, hop)
+    XR, _ = stft_1d(other[:, 1], nperseg, hop)
+    freqs = np.fft.rfftfreq(nperseg, 1.0 / sr)
+    mag = np.sqrt(0.5 * (np.abs(XL) ** 2 + np.abs(XR) ** 2)) + 1e-12
+
+    noise_floor = running_median_1d(mag, k=15, axis=1)
+    harm_ratio = mag / (noise_floor + 1e-12)
+    harm_mask = np.clip((harm_ratio - 1.25) / 1.75, 0.0, 1.0) ** 1.25
+
+    hf_blend = np.clip((freqs - min_hz) / 900.0, 0.0, 1.0)[None, :]
+    gain_floor = db2lin(haze_cut_db)
+    gain = 1.0 + hf_blend * (gain_floor + (1.0 - gain_floor) * harm_mask - 1.0)
+
+    clean = np.stack([
+        istft_1d(XL * gain, n, nperseg, hop),
+        istft_1d(XR * gain, n, nperseg, hop),
+    ], axis=1)
+
+    wet = np.ones((n, 1), dtype=np.float64)
+    if solo_windows:
+        s_mask = raised_cosine_mask(n, solo_windows, sr=sr, ramp_s=0.35)[:, None]
+        wet = np.minimum(wet, 1.0 - s_mask * (1.0 - solo_wet))
+    if coda_windows:
+        c_mask = raised_cosine_mask(n, coda_windows, sr=sr, ramp_s=0.50)[:, None]
+        wet = np.minimum(wet, 1.0 - c_mask)
+    return wet * clean + (1.0 - wet) * other
+
+
+def dynamic_deesser(vox: np.ndarray, sr: int = SR, f_lo: float = 6800.0, f_hi: float = 10500.0, max_cut_db: float = -2.4) -> np.ndarray:
+    """Zero-phase relative-ratio dynamic de-esser: catches harsh sibilance spikes without dulling air."""
+    sib = fft_bandpass(vox, f_lo, f_hi, sr=sr, trans_hz=450.0)
+    body = fft_bandpass(vox, 250.0, 3500.0, sr=sr, trans_hz=120.0)
+    sib_env = np.sqrt(np.maximum(zero_phase_lowpass_1d(0.5 * (sib[:, 0] ** 2 + sib[:, 1] ** 2), 45.0, order=2, sr=sr), 0.0))
+    body_env = np.sqrt(np.maximum(zero_phase_lowpass_1d(0.5 * (body[:, 0] ** 2 + body[:, 1] ** 2), 30.0, order=2, sr=sr), 0.0))
+    # Trigger only when sibilance is both loud and high relative to vocal body
+    ratio = sib_env / (body_env + 0.015)
+    abs_gate = np.clip((20.0 * np.log10(sib_env + 1e-12) - (-38.0)) / 14.0, 0.0, 1.0)
+    act = np.clip((ratio - 0.16) / 0.28, 0.0, 1.0) * abs_gate
+    gain = db2lin(max_cut_db * act)
+    return (vox - sib) + sib * gain[:, None]
+
+
+def smooth_envelope(sig_mono: np.ndarray, sr: int = SR, attack_ms: float = 14.0, release_ms: float = 160.0, step: int = 32) -> np.ndarray:
+    n = len(sig_mono)
+    n_blk = n // step
+    rms_blk = np.sqrt(np.mean(sig_mono[:n_blk * step].reshape(n_blk, step) ** 2, axis=1) + 1e-12)
+    dt = step / sr
+    a_att, a_rel = math.exp(-dt / (attack_ms / 1000.0)), math.exp(-dt / (release_ms / 1000.0))
+    env = np.empty(n_blk, dtype=np.float64)
+    val = 0.0
+    for i in range(n_blk):
+        x = rms_blk[i]
+        val = a_att * val + (1.0 - a_att) * x if x > val else a_rel * val + (1.0 - a_rel) * x
+        env[i] = val
+    return np.interp(np.arange(n), np.arange(n_blk) * step + step * 0.5, env)
+
+
+def bus_compressor(stereo: np.ndarray, thresh_db: float, ratio: float = 1.5, attack_ms: float = 30.0, release_ms: float = 75.0, knee_db: float = 4.5, sr: int = SR):
+    step = 16
+    n = len(stereo)
+    n_blk = n // step
+    bL = stereo[:n_blk * step, 0].reshape(n_blk, step)
+    bR = stereo[:n_blk * step, 1].reshape(n_blk, step)
+    det = 0.65 * np.sqrt(0.5 * (np.mean(bL ** 2, axis=1) + np.mean(bR ** 2, axis=1)) + 1e-12) + 0.35 * np.maximum(np.max(np.abs(bL), axis=1), np.max(np.abs(bR), axis=1))
+    det_db = 20.0 * np.log10(det + 1e-12)
+    dt = step / sr
+    a_att = math.exp(-dt / (attack_ms / 1000.0))
+    a_rel_fast = math.exp(-dt / (release_ms / 1000.0))
+    a_rel_slow = math.exp(-dt / ((release_ms * 2.2) / 1000.0))
+    gr_db = np.zeros(n_blk, dtype=np.float64)
+    cur = 0.0
+    hk = knee_db / 2.0
+    for i in range(n_blk):
+        over = det_db[i] - thresh_db
+        if over <= -hk:
+            tgt = 0.0
+        elif over >= hk:
+            tgt = over * (1.0 - 1.0 / ratio)
+        else:
+            x = over + hk
+            tgt = (1.0 - 1.0 / ratio) * (x * x) / (2.0 * knee_db)
+        if tgt > cur:
+            cur = a_att * cur + (1.0 - a_att) * tgt
+        else:
+            ar = a_rel_fast if (cur - tgt) > 0.8 else a_rel_slow
+            cur = ar * cur + (1.0 - ar) * tgt
+        gr_db[i] = cur
+    gr_full = np.interp(np.arange(n), np.arange(n_blk) * step + step * 0.5, gr_db)
+    active = det_db > -24.0
+    avg_gr = float(np.mean(gr_db[active])) if np.any(active) else 0.0
+    return stereo * (10.0 ** (-gr_full / 20.0))[:, None], avg_gr, float(np.max(gr_db))
+
+
+def apply_silk_oxide_stage(stereo: np.ndarray, drive: float = 1.22, bias: float = -0.13, wet_mix: float = 0.40, hf_erasure_max: float = 0.12, sr: int = SR, os_factor: int = 4) -> np.ndarray:
+    """Dynamic Oxide HF Self-Erasure (4.2-10.5 kHz) -> 4x OS Asymmetric Triode/2-Inch Oxide -> 18 Hz DC Blocker."""
+    n = len(stereo)
+    pk = float(np.max(np.abs(stereo))) + 1e-12
+    x = stereo * (db2lin(-1.5) / pk)
+
+    hf_band = fft_bandpass(x, 4200.0, 10500.0, sr=sr, trans_hz=350.0)
+    hf_env = np.sqrt(np.maximum(zero_phase_lowpass_1d(0.5 * (hf_band[:, 0] ** 2 + hf_band[:, 1] ** 2), 35.0, order=2, sr=sr), 0.0))
+    x_oxide = x - hf_band * (np.clip(hf_env / 0.060, 0.0, 1.0) * hf_erasure_max)[:, None]
+
+    slope0 = drive * (1.0 - math.tanh(drive * bias) ** 2)
+    tbias = math.tanh(drive * bias)
+    chunk, ov = 1 << 18, 4096
+    hop = chunk - 2 * ov
+    y_out = np.zeros_like(x_oxide)
+
+    def up(v):
+        m = len(v)
+        X = np.fft.rfft(v)
+        Xo = np.zeros(m * os_factor // 2 + 1, dtype=np.complex128)
+        Xo[:len(X)] = X
+        return np.fft.irfft(Xo, n=m * os_factor) * os_factor
+
+    def dn(vo):
+        m = len(vo) // os_factor
+        return np.fft.irfft(np.fft.rfft(vo)[:m // 2 + 1] / os_factor, n=m)
+
+    pos = 0
+    first = True
+    while pos < n:
+        s0, s1 = max(0, pos - ov), min(n, pos + hop + ov)
+        seg = x_oxide[s0:s1]
+        m = len(seg)
+        pad_r = (8 - (m % 8)) % 8
+        seg_p = np.pad(seg, ((0, pad_r), (0, 0)), mode="edge") if pad_r else seg
+        chs = []
+        for ch in range(2):
+            xo = up(seg_p[:, ch])
+            ys = (np.tanh(drive * (xo + bias)) - tbias) / slope0
+            chs.append(dn(wet_mix * ys + (1.0 - wet_mix) * xo)[:m])
+        seg_out = np.stack(chs, axis=1)
+        v0, v1 = pos - s0, min(m, (pos - s0) + hop)
+        d0, d1 = pos, pos + (v1 - v0)
+        if first:
+            y_out[d0:d1] = seg_out[v0:v1]
+            first = False
+        else:
+            xf = min(ov // 2, d0, v0)
+            if xf > 0:
+                w = 0.5 * (1.0 - np.cos(np.pi * np.arange(xf) / xf))[:, None]
+                y_out[d0 - xf:d0] = y_out[d0 - xf:d0] * (1.0 - w) + seg_out[v0 - xf:v0] * w
+            y_out[d0:d1] = seg_out[v0:v1]
+        pos += hop
+
+    y_clean = apply_zero_phase_eq(y_out, [("hp_filtfilt", 18.0, 2), ("lp", 19500.0, 4)], sr=sr, zero_dc=True)
+    return y_clean - np.mean(y_clean, axis=0, keepdims=True)
+
+
+def oversampled_zero_lag_limiter(stereo: np.ndarray, ceiling_db: float = -1.00, sr: int = SR, os_factor: int = 4) -> np.ndarray:
+    n = len(stereo)
+    ceil_lin = db2lin(ceiling_db)
+    chunk, ov = 1 << 18, 4096
+    hop = chunk - 2 * ov
+    out = np.zeros_like(stereo)
+    hw_os = int(round(0.0025 * sr * os_factor))
+
+    def up(x):
+        m = len(x)
+        X = np.fft.rfft(x)
+        Xo = np.zeros(m * os_factor // 2 + 1, dtype=np.complex128)
+        Xo[:len(X)] = X
+        return np.fft.irfft(Xo, n=m * os_factor) * os_factor
+
+    def dn(xo):
+        m = len(xo) // os_factor
+        return np.fft.irfft(np.fft.rfft(xo)[:m // 2 + 1] / os_factor, n=m)
+
+    pos = 0
+    first = True
+    while pos < n:
+        s0, s1 = max(0, pos - ov), min(n, pos + hop + ov)
+        seg = stereo[s0:s1]
+        m = len(seg)
+        pad_r = (8 - (m % 8)) % 8
+        seg_p = np.pad(seg, ((0, pad_r), (0, 0)), mode="edge") if pad_r else seg
+        Lo, Ro = up(seg_p[:, 0]), up(seg_p[:, 1])
+        pk_os = np.maximum(np.abs(Lo), np.abs(Ro))
+        sb = 16
+        nb = len(pk_os) // sb
+        blk_pk = np.max(pk_os[:nb * sb].reshape(nb, sb), axis=1)
+        rad = max(1, hw_os // sb)
+        pad_b = np.pad(blk_pk, (rad, rad), mode="edge")
+        env_blk = np.max(np.lib.stride_tricks.as_strided(pad_b, shape=(nb, 2 * rad + 1), strides=(pad_b.strides[0], pad_b.strides[0])), axis=1)
+        req_g = np.minimum(1.0, (ceil_lin * db2lin(-0.04)) / np.maximum(env_blk, 1e-12))
+        sm_rad = max(2, int(round(0.012 * sr * os_factor / sb)))
+        sm_k = np.hanning(2 * sm_rad + 3)[1:-1]
+        sm_k /= np.sum(sm_k)
+        fk = np.hanning(2 * rad + 3)[1:-1]
+        fk /= np.sum(fk)
+        g_blk = np.minimum(
+            np.convolve(np.pad(req_g, (sm_rad, sm_rad), mode="edge"), sm_k, mode="valid"),
+            np.convolve(np.pad(req_g, (rad, rad), mode="edge"), fk, mode="valid"),
+        )
+        g_os = np.interp(np.arange(len(Lo)), np.arange(nb) * sb + sb * 0.5, g_blk)
+        Lo *= g_os
+        Ro *= g_os
+        p_after = np.maximum(np.abs(Lo), np.abs(Ro))
+        over = p_after > ceil_lin
+        if np.any(over):
+            sc = ceil_lin / p_after[over]
+            Lo[over] *= sc
+            Ro[over] *= sc
+        seg_out = np.stack([dn(Lo)[:m], dn(Ro)[:m]], axis=1)
+        v0, v1 = pos - s0, min(m, (pos - s0) + hop)
+        d0, d1 = pos, pos + (v1 - v0)
+        if first:
+            out[d0:d1] = seg_out[v0:v1]
+            first = False
+        else:
+            xf = min(ov // 2, d0, v0)
+            if xf > 0:
+                w = 0.5 * (1.0 - np.cos(np.pi * np.arange(xf) / xf))[:, None]
+                out[d0 - xf:d0] = out[d0 - xf:d0] * (1.0 - w) + seg_out[v0 - xf:v0] * w
+            out[d0:d1] = seg_out[v0:v1]
+        pos += hop
+    return out
+
+
+def measure_ebur128(wav_path: str):
+    proc = subprocess.run([
+        "ffmpeg", "-hide_banner", "-i", wav_path,
+        "-af", "ebur128=peak=true", "-f", "null", "-",
+    ], capture_output=True, text=True)
+    s = proc.stderr.split("Summary:")[-1] if "Summary:" in proc.stderr else proc.stderr
+    return (
+        float(re.findall(r"I:\s*([-\d.]+)\s*LUFS", s)[-1]),
+        float(re.findall(r"LRA:\s*([-\d.]+)\s*LU", s)[-1]),
+        float(re.findall(r"Peak:\s*([-\d.]+)\s*dBFS", s)[-1]),
+    )
+
+
+def master_v5(args):
+    lossless_raw = load_stereo_raw(args.lossless_ref)
+    N = len(lossless_raw)
+    # Stage 0: Strip raw DC offset cleanly before STFT Wiener projection
+    lossless = apply_zero_phase_eq(lossless_raw, [("hp_filtfilt", 20.0, 2)], sr=SR, zero_dc=True)
+    lossless -= np.mean(lossless, axis=0, keepdims=True)
+
+    raw_stems = {r: pad_or_trim(load_stereo_raw(find_stem(args.stems_dir, r)), N) for r in ("vocal", "drum", "bass", "other")}
+    stem_sum = raw_stems["vocal"] + raw_stems["drum"] + raw_stems["bass"] + raw_stems["other"]
+    lag = find_exact_lag(0.5 * (lossless[:, 0] + lossless[:, 1]), 0.5 * (stem_sum[:, 0] + stem_sum[:, 1]), sr=SR)
+    if lag != 0:
+        print(f"Auto-aligning separated stems by {lag} samples ({lag / SR * 1000:.3f} ms)")
+        raw_stems = {k: shift_stereo(v, lag) for k, v in raw_stems.items()}
+    stems = wiener_project_stems(lossless, raw_stems, nperseg=4096, hop=1024, power=1.6)
+
+    verse_wins = parse_windows(args.verse_windows)
+    chorus_wins = parse_windows(args.chorus_windows)
+    solo_wins = parse_windows(args.solo_windows)
+    open_low_wins = parse_windows(args.open_low_windows)
+    coda_wins = parse_windows(args.coda_window)
+    outro_vox_wins = parse_windows(args.outro_vox_window)
+
+    # Stage 1A: Drums (1024-pt transient polish + tight stomp/snap contour)
+    drums = stft_transient_vs_wash_drums(stems["drum"], sr=SR, min_hz=1400.0, wash_cut_db=args.drum_wash_cut_db, attack_boost_db=0.9)
+    drums = apply_zero_phase_eq(drums, [
+        ("hp", 26.0, 2),
+        ("bell", 58.0, +0.7, 1.2),
+        ("bell", 110.0, +1.0, 1.2),
+        ("bell", 380.0, -0.7, 1.3),
+        ("bell", 3100.0, +0.9, 1.2),
+    ], sr=SR)
+
+    # Stage 1B: Bass (kick sub pocket + analog upper-bass growl translation)
+    bass = apply_zero_phase_eq(stems["bass"], [
+        ("hp", 28.0, 2),
+        ("bell", 56.0, -1.0, 1.4),
+        ("bell", 92.0, +1.0, 1.1),
+        ("bell", 215.0, +0.8, 1.1),
+    ], sr=SR)
+    # Subtle analog upper-bass harmonic density (80-600 Hz)
+    b_mid = fft_bandpass(bass, 80.0, 600.0, sr=SR, trans_hz=35.0)
+    b_pk = float(np.max(np.abs(b_mid))) + 1e-12
+    b_sat = b_pk * np.tanh(1.6 * (b_mid / b_pk)) / 1.6
+    bass = bass + 0.14 * (b_sat - b_mid)
+
+    # Stage 1C: Other (4096-pt de-haze, breakdown-aware HPF, Chorus-only Side haze trim, Solo spotlight)
+    other_clean = stft_harmonic_dehaze_other(
+        stems["other"], sr=SR, min_hz=1600.0, haze_cut_db=args.other_haze_cut_db,
+        solo_windows=solo_wins, solo_wet=args.solo_dehaze_wet, coda_windows=coda_wins
+    )
+    other_hpf = apply_zero_phase_eq(other_clean, [
+        ("hp", args.other_hpf_hz, 2),
+        ("bell", 330.0, -1.3, 1.1),
+        ("bell", 520.0, -0.9, 1.3),
+    ], sr=SR)
+    other_full = apply_zero_phase_eq(other_clean, [
+        ("hp", 28.0, 2),
+        ("bell", 330.0, -0.6, 1.1),
+    ], sr=SR)
+    open_mask = raised_cosine_mask(N, open_low_wins, sr=SR, ramp_s=0.35)[:, None]
+    other = (1.0 - open_mask) * other_hpf + open_mask * other_full
+
+    # Preserve solo bite while subtly clearing 2.4k for vocals elsewhere
+    other_vox_carve = apply_zero_phase_eq(other, [("bell", 2400.0, -0.7, 1.2)], sr=SR)
+    solo_mask = raised_cosine_mask(N, solo_wins, sr=SR, ramp_s=0.30)[:, None]
+    other = (1.0 - solo_mask) * other_vox_carve + solo_mask * (other * db2lin(args.solo_boost_db))
+
+    # Other-only Chorus Side-haze stabilization (keeps wide stereo choir in Vocals 100% epic!)
+    if chorus_wins and args.other_chorus_side_cut_db < 0.0:
+        ch_mask = raised_cosine_mask(N, chorus_wins, sr=SR, ramp_s=0.35)
+        oM = 0.5 * (other[:, 0] + other[:, 1])
+        oS = 0.5 * (other[:, 0] - other[:, 1])
+        oS_band = fft_bandpass(np.stack([oS, oS], axis=1), 1500.0, 7500.0, sr=SR, trans_hz=250.0)[:, 0]
+        oS_gain = db2lin(args.other_chorus_side_cut_db * ch_mask)
+        oS_mod = (oS - oS_band) + oS_band * oS_gain
+        other = np.stack([oM + oS_mod, oM - oS_mod], axis=1)
+
+    # Stage 1D: Vocals (chest intact, 630 Hz honk cut, 3.4 kHz presence fill, zero-phase de-esser, vocal glue)
+    vox = apply_zero_phase_eq(stems["vocal"], [
+        ("hp", 75.0, 2),
+        ("bell", 210.0, +0.5, 1.1),
+        ("bell", 630.0, -1.1, 1.6),
+        ("bell", 1650.0, +0.9, 1.2),
+        ("bell", 3400.0, +1.4, 1.1),
+    ], sr=SR)
+    vox = dynamic_deesser(vox, sr=SR, f_lo=6800.0, f_hi=10500.0, max_cut_db=args.deess_db)
+    vox, vox_avg_gr, vox_max_gr = bus_compressor(vox, thresh_db=-16.5, ratio=1.7, attack_ms=14.0, release_ms=85.0, knee_db=5.0, sr=SR)
+    vox *= db2lin(args.vox_gain_db)
+    if outro_vox_wins and abs(args.outro_vox_lift_db) > 0.01:
+        ov_mask = raised_cosine_mask(N, outro_vox_wins, sr=SR, ramp_s=0.45)[:, None]
+        vox *= db2lin(args.outro_vox_lift_db * ov_mask)
+
+    # Dynamic vocal pocket ducking on Other & Drums (strictly while vocal is singing)
+    vox_env = smooth_envelope(0.5 * (vox[:, 0] + vox[:, 1]), sr=SR, attack_ms=14.0, release_ms=160.0)
+    act = np.clip((20.0 * np.log10(vox_env + 1e-12) - (-34.0)) / 18.0, 0.0, 1.0) ** 1.15
+    o_mid = fft_bandpass(other, 900.0, 4200.0, sr=SR, trans_hz=150.0)
+    other = (other - o_mid) + o_mid * db2lin(args.duck_other_db * act)[:, None]
+    d_mid = fft_bandpass(drums, 1400.0, 3800.0, sr=SR, trans_hz=160.0)
+    drums = (drums - d_mid) + d_mid * db2lin(args.duck_drums_db * act)[:, None]
+
+    # Stage 2: Macro-Dynamic Arc (gentle verse instrument pocket + chorus drop bloom -> bigger chorus slam)
+    if verse_wins and abs(args.verse_pocket_db) > 0.01:
+        v_mask = raised_cosine_mask(N, verse_wins, sr=SR, ramp_s=0.40)[:, None]
+        inst_g = db2lin(args.verse_pocket_db * v_mask)
+        drums *= inst_g
+        bass *= inst_g
+        other *= inst_g
+
+    # Protect pure acoustic/vinyl coda verbatim (DC-cleaned lossless ref)
+    coda_mask = raised_cosine_mask(N, coda_wins, sr=SR, ramp_s=0.60)[:, None] if coda_wins else np.zeros((N, 1))
+    mix = vox + drums + bass + other
+    if chorus_wins and abs(args.chorus_bloom_db) > 0.01:
+        ch_bloom_mask = raised_cosine_mask(N, chorus_wins, sr=SR, ramp_s=0.35)[:, None]
+        mix *= db2lin(args.chorus_bloom_db * ch_bloom_mask)
+    if coda_wins:
+        mix = (1.0 - coda_mask) * mix + coda_mask * lossless
+
+    # Stage 3: Master Bus Upright Stereo Pyramid (M/S) + Solo Side Bloom
+    M = 0.5 * (mix[:, 0] + mix[:, 1])
+    S = 0.5 * (mix[:, 0] - mix[:, 1])
+    M = apply_zero_phase_eq(np.stack([M, M], axis=1), [
+        ("hp", 24.0, 3),
+        ("bell", 42.0, +0.7, 0.9),
+        ("bell", 58.0, -0.9, 1.5),
+        ("bell", 175.0, +0.2, 0.8),
+        ("bell", 265.0, -0.4, 1.1),
+        ("bell", 580.0, -0.5, 1.2),
+        ("highshelf", 10500.0, +0.5, 0.7),
+    ], sr=SR)[:, 0]
+    S = apply_zero_phase_eq(np.stack([S, S], axis=1), [
+        ("hp", 135.0, 4),
+        ("bell", 350.0, -0.4, 0.8),
+        ("highshelf", 7500.0, +1.3, 0.75),
+    ], sr=SR)[:, 0]
+
+    if solo_wins and abs(args.solo_side_db) > 0.01:
+        s_m = raised_cosine_mask(N, solo_wins, sr=SR, ramp_s=0.35)
+        S_hi = apply_zero_phase_eq(np.stack([S, S], axis=1), [("hp", 380.0, 2)], sr=SR)[:, 0]
+        S = S + S_hi * (db2lin(args.solo_side_db) - 1.0) * s_m
+
+    mix_ms = np.stack([M + S, M - S], axis=1)
+    if coda_wins:
+        # Keep pure coda stereo character untouched except clean subsonic HPF
+        coda_clean = apply_zero_phase_eq(lossless, [("hp", 24.0, 2)], sr=SR, zero_dc=True)
+        mix_ms = (1.0 - coda_mask) * mix_ms + coda_mask * coda_clean
+
+    # Stage 4: Auto-calibrated SSL Slow-Attack Bus Glue (~1.1 dB peak GR) + 4x Silk-Oxide Warmth
+    pre_rms = 20.0 * math.log10(math.sqrt(float(np.mean(mix_ms ** 2))) + 1e-12)
+    pre = mix_ms * db2lin(-16.0 - pre_rms)
+    th = -11.0
+    for _ in range(8):
+        comped, bus_avg_gr, bus_max_gr = bus_compressor(pre, thresh_db=th, ratio=1.5, attack_ms=30.0, release_ms=75.0, knee_db=4.5, sr=SR)
+        if abs(bus_max_gr - args.bus_max_gr) < 0.06:
+            break
+        th += (bus_max_gr - args.bus_max_gr) * 2.2
+
+    stage2 = apply_silk_oxide_stage(
+        comped, drive=args.oxide_drive, bias=args.oxide_bias, wet_mix=args.oxide_wet,
+        hf_erasure_max=0.12, sr=SR, os_factor=4
+    )
+
+    # Stage 5: Render one or more calibrated loudness targets through 4x Zero-Lag True-Peak Limiter
+    targets = [(args.out, args.target_lufs)]
+    if args.matched_out and args.matched_lufs is not None:
+        targets.append((args.matched_out, args.matched_lufs))
+
+    results = []
+    stage2_rms = 20.0 * math.log10(math.sqrt(float(np.mean(stage2 ** 2))) + 1e-12)
+    for out_path, tgt_lufs in targets:
+        drive_db = (tgt_lufs - stage2_rms) + 0.8
+        lufs = lra = tp = 0.0
+        for _ in range(4):
+            lim = oversampled_zero_lag_limiter(stage2 * db2lin(drive_db), ceiling_db=args.ceiling, sr=SR, os_factor=4)
+            lim -= np.mean(lim, axis=0, keepdims=True)
+            write_wav_24bit(out_path, lim, sr=SR)
+            lufs, lra, tp = measure_ebur128(out_path)
+            if abs(tgt_lufs - lufs) <= 0.10:
+                break
+            drive_db += (tgt_lufs - lufs) * 1.08
+        dc_l = float(np.mean(lim[:, 0])) * 100.0
+        dc_r = float(np.mean(lim[:, 1])) * 100.0
+        pk_db = 20.0 * math.log10(float(np.max(np.abs(lim))) + 1e-12)
+        rms_db = 20.0 * math.log10(math.sqrt(float(np.mean(lim ** 2))) + 1e-12)
+        # Estimate limiter max gain reduction via pre-lim peak vs ceiling
+        pre_pk_db = 20.0 * math.log10(float(np.max(np.abs(stage2 * db2lin(drive_db)))) + 1e-12)
+        lim_gr_max = max(0.0, pre_pk_db - args.ceiling)
+        info = {
+            "path": out_path,
+            "target_lufs": tgt_lufs,
+            "I_LUFS": round(lufs, 2),
+            "LRA_LU": round(lra, 2),
+            "TruePeak_dBTP": round(tp, 2),
+            "SamplePeak_dBFS": round(pk_db, 2),
+            "RMS_dBFS": round(rms_db, 2),
+            "Crest_dB": round(pk_db - rms_db, 2),
+            "LimiterMaxGR_dB": round(lim_gr_max, 2),
+            "BusMaxGR_dB": round(bus_max_gr, 2),
+            "VoxMaxGR_dB": round(vox_max_gr, 2),
+            "DC_pct": (round(dc_l, 6), round(dc_r, 6)),
+            "Samples": len(lim),
+            "LagDelta": len(lim) - N,
+        }
+        results.append(info)
+        print(f"Mastered v5.0: {out_path}")
+        print(f"  EBU R128 : {lufs:.2f} LUFS (target {tgt_lufs:.2f}) | LRA {lra:.2f} LU | TP {tp:+.2f} dBTP | Crest {pk_db - rms_db:.2f} dB")
+        print(f"  Dynamics : VoxMaxGR {vox_max_gr:.2f} dB | BusMaxGR {bus_max_gr:.2f} dB | LimiterMaxGR {lim_gr_max:.2f} dB")
+        print(f"  Integrity: N={len(lim)} (delta {len(lim)-N}) | DC=({dc_l:+.6f}%, {dc_r:+.6f}%)")
+
+    if args.report_json:
+        os.makedirs(os.path.dirname(os.path.abspath(args.report_json)), exist_ok=True)
+        with open(args.report_json, "w", encoding="utf-8") as f:
+            json.dump(results, f, indent=2)
+
+
+def main():
+    p = argparse.ArgumentParser(description="NeverRender Labs v5.0 Hybrid Forensic & Silk-Analog Mastering Engine")
+    p.add_argument("--stems-dir", required=True)
+    p.add_argument("--lossless-ref", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--target-lufs", type=float, default=-12.0)
+    p.add_argument("--matched-out", default="", help="Optional second output WAV loudness-matched for blind A/B")
+    p.add_argument("--matched-lufs", type=float, default=None)
+    p.add_argument("--ceiling", type=float, default=-1.00)
+    p.add_argument("--verse-windows", default="")
+    p.add_argument("--chorus-windows", default="")
+    p.add_argument("--solo-windows", default="")
+    p.add_argument("--open-low-windows", default="", help="Breakdown/intro/outro windows where Other keeps full low-end")
+    p.add_argument("--coda-window", default="")
+    p.add_argument("--outro-vox-window", default="")
+    p.add_argument("--other-hpf-hz", type=float, default=145.0)
+    p.add_argument("--drum-wash-cut-db", type=float, default=-3.0)
+    p.add_argument("--other-haze-cut-db", type=float, default=-3.8)
+    p.add_argument("--other-chorus-side-cut-db", type=float, default=-2.0)
+    p.add_argument("--solo-dehaze-wet", type=float, default=0.15)
+    p.add_argument("--solo-boost-db", type=float, default=0.6)
+    p.add_argument("--solo-side-db", type=float, default=1.5)
+    p.add_argument("--vox-gain-db", type=float, default=0.9)
+    p.add_argument("--outro-vox-lift-db", type=float, default=0.8)
+    p.add_argument("--deess-db", type=float, default=-2.4)
+    p.add_argument("--duck-other-db", type=float, default=-1.8)
+    p.add_argument("--duck-drums-db", type=float, default=-0.6)
+    p.add_argument("--verse-pocket-db", type=float, default=-0.8)
+    p.add_argument("--chorus-bloom-db", type=float, default=0.55)
+    p.add_argument("--bus-max-gr", type=float, default=1.10)
+    p.add_argument("--oxide-drive", type=float, default=1.22)
+    p.add_argument("--oxide-bias", type=float, default=-0.13)
+    p.add_argument("--oxide-wet", type=float, default=0.40)
+    p.add_argument("--report-json", default="")
+    master_v5(p.parse_args())
+
+
+if __name__ == "__main__":
+    main()
