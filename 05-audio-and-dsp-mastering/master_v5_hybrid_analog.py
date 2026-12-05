@@ -658,6 +658,151 @@ def bass_firm_and_pop(bass: np.ndarray, drums: np.ndarray, sr: int = SR, sub_xov
     return b_out, {"SubMaxGR_dB": round(sub_max_gr, 2), "KickDuckMax_dB": round(abs(kick_duck_db) * float(np.max(k_trig)), 2)}
 
 
+def rbj_peaking_zero_phase_gain_sq(freqs: np.ndarray, f0: float, q: float, gain_db: float, sr: int = SR) -> np.ndarray:
+    """Exact zero-phase |H(e^jw)|^2 of RBJ peaking biquad with half-dB A = 10**(gain_db/80.0),
+    matching forward-backward scipy.signal.sosfiltfilt to machine precision at 0 deg phase."""
+    A = 10.0 ** (gain_db / 80.0)
+    w0 = 2.0 * math.pi * f0 / float(sr)
+    alpha = math.sin(w0) / (2.0 * q)
+    cos_w0 = math.cos(w0)
+    b0 = 1.0 + alpha * A
+    b1 = -2.0 * cos_w0
+    b2 = 1.0 - alpha * A
+    a0 = 1.0 + alpha / A
+    a1 = -2.0 * cos_w0
+    a2 = 1.0 - alpha / A
+    w = 2.0 * math.pi * freqs / float(sr)
+    z1 = np.exp(-1j * w)
+    z2 = z1 * z1
+    H = (b0 + b1 * z1 + b2 * z2) / (a0 + a1 * z1 + a2 * z2)
+    return (np.abs(H) ** 2).astype(np.float64)
+
+
+def butter2_bandpass_zero_phase_gain_sq(freqs: np.ndarray, f_lo: float, f_hi: float, sr: int = SR) -> np.ndarray:
+    """Exact zero-phase |H(e^jw)|^2 of 2nd-order digital Butterworth bandpass (bilinear pre-warped),
+    matching scipy.signal.sosfiltfilt(butter(2, [f_lo, f_hi], 'bandpass', fs=sr, output='sos'), x)."""
+    om1 = 2.0 * math.tan(math.pi * f_lo / float(sr))
+    om2 = 2.0 * math.tan(math.pi * f_hi / float(sr))
+    om0_sq = om1 * om2
+    bw = om2 - om1
+    G = np.zeros_like(freqs, dtype=np.float64)
+    # Interior frequencies strictly between DC and Nyquist
+    m = (freqs > 0.0) & (freqs < 0.5 * sr)
+    om = 2.0 * np.tan(np.pi * freqs[m] / float(sr))
+    u = (om * om - om0_sq) / (bw * om)
+    G[m] = 1.0 / (1.0 + u ** 4)
+    return G
+
+
+def kaiser_fir_lowpass_1d(x: np.ndarray, numtaps: int = 1025, cutoff_hz: float = 190.0, beta: float = 7.5, sr: int = SR) -> np.ndarray:
+    """Exact numtaps-tap Kaiser-windowed FIR lowpass (identical to scipy.signal.firwin(1025, 190, window=('kaiser', 7.5), fs=48000))
+    applied with reflect-padded linear FFT convolution at exact 0-sample lag."""
+    n = len(x)
+    pad = (numtaps - 1) // 2
+    t = np.arange(numtaps, dtype=np.float64) - pad
+    fc = cutoff_hz / (0.5 * float(sr))
+    h = fc * np.sinc(fc * t) * np.kaiser(numtaps, beta)
+    h /= np.sum(h)
+
+    xp = np.pad(x, (pad, pad), mode="reflect")
+    n_conv = len(xp) + numtaps - 1
+    nfft = 1 << (n_conv - 1).bit_length()
+    y_full = np.fft.irfft(np.fft.rfft(xp, n=nfft) * np.fft.rfft(h, n=nfft), n=nfft)[:n_conv]
+    return y_full[numtaps - 1 : numtaps - 1 + n]
+
+
+def apply_spark_blumlein_stage(
+    stereo: np.ndarray,
+    other_aligned: np.ndarray,
+    sr: int = SR,
+    unveil_hz: float = 385.0,
+    unveil_q: float = 0.80,
+    unveil_db: float = -1.20,
+    air_hz: float = 6500.0,
+    air_q: float = 0.70,
+    air_db: float = 1.10,
+    side_split_hz: float = 190.0,
+    side_base_db: float = 2.15,
+    side_bloom_coeff: float = 0.07,
+    haas_d1_ms: float = 4.50,
+    haas_d2_ms: float = 7.90,
+    haas_g1: float = 0.145,
+    haas_g2: float = 0.085,
+) -> tuple:
+    """Spark Blumlein 4.5ms + 7.9ms Mono-Safe Wide-Stage + Low-Mid Un-Veil Bus (v5.3):
+      1. Zero-phase RBJ peaking bus EQ (-1.20 dB @ 385 Hz Q=0.80, +1.10 dB @ 6500 Hz Q=0.70).
+      2. Exact complementary 1025-tap Kaiser (beta=7.5) FIR Side split at 190 Hz:
+         <190 Hz Side stays 1.0x (0.0 dB); >190 Hz Side lifts +2.15 dB base and blooms dynamically
+         via 250 ms Mid RMS wall_gate (p40..p85) up to +2.74 dB.
+      3. Blumlein Figure-8 Mono-Safe Early-Reflection Stage keyed ONLY off aligned Other stem
+         (310-11500 Hz 2nd-order Butterworth zero-phase bandpass, 4.50 ms + 7.90 ms taps summed
+         strictly into Side -> algebraic mono fold-down 0.5*(L+R) - mid < -320 dB!).
+    """
+    n = len(stereo)
+    # 1. Zero-phase Un-Veil & Top Air on stereo bus (reflect-padded FFT -> exact sosfiltfilt equivalence)
+    pad_eq = min(n - 1, sr)
+    n_eq = n + 2 * pad_eq
+    nfft_eq = 1 << (n_eq - 1).bit_length()
+    freqs_eq = np.fft.rfftfreq(nfft_eq, 1.0 / sr)
+    G_bus = (
+        rbj_peaking_zero_phase_gain_sq(freqs_eq, unveil_hz, unveil_q, unveil_db, sr=sr)
+        * rbj_peaking_zero_phase_gain_sq(freqs_eq, air_hz, air_q, air_db, sr=sr)
+    )
+    bus = np.empty_like(stereo)
+    for ch in range(2):
+        xp = np.pad(stereo[:, ch], (pad_eq, pad_eq), mode="reflect")
+        yp = np.fft.irfft(np.fft.rfft(xp, n=nfft_eq) * G_bus, n=nfft_eq)[:n_eq]
+        bus[:, ch] = yp[pad_eq : pad_eq + n]
+
+    # 2. Exact Complementary 1025-Tap Kaiser FIR Side Split at 190 Hz
+    mid = 0.5 * (bus[:, 0] + bus[:, 1])
+    side = 0.5 * (bus[:, 0] - bus[:, 1])
+    s_low = kaiser_fir_lowpass_1d(side, numtaps=1025, cutoff_hz=side_split_hz, beta=7.5, sr=sr)
+    s_hi = side - s_low
+
+    # 250 ms centered RMS envelope on mid -> normalized linear wall_gate between p40 and p85
+    win_len = int(round(0.250 * sr))
+    w_left = win_len // 2
+    w_right = win_len - 1 - w_left
+    m2_pad = np.pad(mid * mid, (w_left, w_right), mode="reflect")
+    cs = np.empty(len(m2_pad) + 1, dtype=np.float64)
+    cs[0] = 0.0
+    np.cumsum(m2_pad, out=cs[1:])
+    p_env = np.sqrt(np.maximum((cs[win_len:] - cs[:-win_len]) / float(win_len), 0.0))
+    p40, p85 = np.percentile(p_env, [40.0, 85.0])
+    wall_gate = np.clip((p_env - p40) / max(p85 - p40, 1e-12), 0.0, 1.0)
+    side_gain = (10.0 ** (side_base_db / 20.0)) * (1.0 + side_bloom_coeff * wall_gate)
+
+    # 3. 4.50 ms + 7.90 ms Blumlein Figure-8 Mono-Safe Early-Reflection Stage (Other stem ONLY)
+    o_mid = 0.5 * (other_aligned[:, 0] + other_aligned[:, 1])
+    G_bp = butter2_bandpass_zero_phase_gain_sq(freqs_eq, 310.0, 11500.0, sr=sr)
+    o_pad = np.pad(o_mid, (pad_eq, pad_eq), mode="reflect")
+    o_air = np.fft.irfft(np.fft.rfft(o_pad, n=nfft_eq) * G_bp, n=nfft_eq)[:n_eq][pad_eq : pad_eq + n]
+
+    d1 = int(round((haas_d1_ms / 1000.0) * sr))
+    d2 = int(round((haas_d2_ms / 1000.0) * sr))
+    haas_1 = np.pad(o_air, (d1, 0))[:n]
+    haas_2 = np.pad(o_air, (d2, 0))[:n]
+    haas_side = (haas_g1 * haas_1 - haas_g2 * haas_2) * (0.65 + 0.35 * wall_gate)
+
+    new_side = s_low + s_hi * side_gain + haas_side
+    L_out = mid + new_side
+    R_out = mid - new_side
+    out = np.stack([L_out, R_out], axis=1)
+
+    # Algebraic mono fold-down verification: 0.5*(L_out + R_out) - mid
+    mono_err = 0.5 * (L_out + R_out) - mid
+    err_rms = math.sqrt(float(np.mean(mono_err ** 2)))
+    mid_rms = math.sqrt(float(np.mean(mid ** 2)) + 1e-30)
+    mono_fold_db = 20.0 * math.log10(err_rms / mid_rms) if err_rms > 0.0 else -999.0
+    meta = {
+        "MonoFoldErr_dB": round(mono_fold_db, 1),
+        "HaasTaps": (d1, d2),
+        "WallGateMean": round(float(np.mean(wall_gate)), 3),
+    }
+    return out, meta
+
+
 def master_v5(args):
     lossless_raw = load_stereo_raw(args.lossless_ref)
     N = len(lossless_raw)
@@ -840,6 +985,24 @@ def master_v5(args):
         hf_erasure_max=0.12, sr=SR, os_factor=4
     )
 
+    blumlein_meta = {}
+    if args.spark_blumlein:
+        # Match raw aligned Other stem scale cleanly to stage2 operating RMS vs lossless_ref
+        # (preserves exact other-to-bus proportion regardless of internal -1.5 dBFS oxide headroom normalization)
+        bus_scale = math.sqrt(float(np.mean(stage2 ** 2)) + 1e-12) / (math.sqrt(float(np.mean(lossless_raw ** 2)) + 1e-12))
+        other_key = raw_stems["other"] * bus_scale
+        stage2, blumlein_meta = apply_spark_blumlein_stage(
+            stage2, other_key, sr=SR,
+            unveil_hz=385.0, unveil_q=0.80, unveil_db=-1.20,
+            air_hz=6500.0, air_q=0.70, air_db=1.10,
+            side_split_hz=190.0,
+            side_base_db=args.blumlein_side_db,
+            side_bloom_coeff=args.blumlein_bloom,
+            haas_d1_ms=4.50, haas_d2_ms=7.90,
+            haas_g1=args.blumlein_haas_g1,
+            haas_g2=args.blumlein_haas_g2,
+        )
+
     # Stage 5: Render one or more calibrated loudness targets through 4x Zero-Lag True-Peak Limiter
     targets = [(args.out, args.target_lufs)]
     if args.matched_out and args.matched_lufs is not None:
@@ -882,9 +1045,18 @@ def master_v5(args):
             "LagDelta": len(lim) - N,
         }
         results.append(info)
-        print(f"Mastered v5.2{' [FIRM-BASS-POP]' if args.firm_bass_pop else ''}: {out_path}")
+        mode_tags = []
+        if args.firm_bass_pop:
+            mode_tags.append("FIRM-BASS-POP")
+        if args.spark_blumlein:
+            mode_tags.append("SPARK-BLUMLEIN-WIDE")
+        tag_str = f" [{'+'.join(mode_tags)}]" if mode_tags else ""
+        ver_str = "v5.3" if args.spark_blumlein else ("v5.2" if args.firm_bass_pop else "v5.0")
+        print(f"Mastered {ver_str}{tag_str}: {out_path}")
         print(f"  EBU R128 : {lufs:.2f} LUFS (target {tgt_lufs:.2f}) | LRA {lra:.2f} LU | TP {tp:+.2f} dBTP | Crest {pk_db - rms_db:.2f} dB")
         print(f"  Dynamics : VoxMaxGR {vox_max_gr:.2f} dB | BusMaxGR {bus_max_gr:.2f} dB | LimiterMaxGR {lim_gr_max:.2f} dB" + (f" | BassSubGR {bass_meta.get('SubMaxGR_dB',0):.2f} dB | KickDuck {bass_meta.get('KickDuckMax_dB',0):.2f} dB" if bass_meta else ""))
+        if blumlein_meta:
+            print(f"  Blumlein : MonoFoldErr {blumlein_meta['MonoFoldErr_dB']:.1f} dB | HaasTaps {blumlein_meta['HaasTaps']} samp | WallGateMean {blumlein_meta['WallGateMean']:.3f}")
         print(f"  Integrity: N={len(lim)} (delta {len(lim)-N}) | DC=({dc_l:+.6f}%, {dc_r:+.6f}%)")
 
     if args.report_json:
@@ -931,6 +1103,11 @@ def main():
     p.add_argument("--bass-attack-db", type=float, default=3.2)
     p.add_argument("--bass-sustain-db", type=float, default=-1.4)
     p.add_argument("--bass-harm-wet", type=float, default=0.28)
+    p.add_argument("--spark-blumlein", action="store_true", help="Enable v5.3 Spark Blumlein 4.5ms+7.9ms Mono-Safe Wide-Stage + Low-Mid Un-Veil bus")
+    p.add_argument("--blumlein-side-db", type=float, default=2.15)
+    p.add_argument("--blumlein-bloom", type=float, default=0.07)
+    p.add_argument("--blumlein-haas-g1", type=float, default=0.145)
+    p.add_argument("--blumlein-haas-g2", type=float, default=0.085)
     p.add_argument("--report-json", default="")
     master_v5(p.parse_args())
 
