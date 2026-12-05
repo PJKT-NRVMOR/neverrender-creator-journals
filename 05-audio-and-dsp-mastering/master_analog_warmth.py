@@ -547,7 +547,7 @@ def run_analog_warmth(args):
     bus_scale = math.sqrt(float(np.mean(warm_bus ** 2)) + 1e-12) / (math.sqrt(float(np.mean(lossless_raw ** 2)) + 1e-12))
     room_bus, mono_fold_db = apply_sun_studio_room_stage(
         warm_bus, raw_stems["other"] * bus_scale, sr=SR,
-        side_base_db=args.room_side_db, side_bloom=0.06, haas_g1=args.room_haas_g1, haas_g2=args.room_haas_g2
+        side_base_db=args.room_side_db, side_bloom=args.room_bloom, haas_g1=args.room_haas_g1, haas_g2=args.room_haas_g2
     )
 
     # 8. Dual-target 4x Zero-Lag True-Peak Limiting
@@ -598,6 +598,7 @@ def main():
     p.add_argument("--mid-air-db", type=float, default=0.95)
     p.add_argument("--side-air-db", type=float, default=1.80)
     p.add_argument("--room-side-db", type=float, default=1.65)
+    p.add_argument("--room-bloom", type=float, default=0.06)
     p.add_argument("--room-haas-g1", type=float, default=0.095)
     p.add_argument("--room-haas-g2", type=float, default=0.056)
     run_analog_warmth(p.parse_args())
