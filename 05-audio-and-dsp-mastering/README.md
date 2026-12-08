@@ -79,3 +79,25 @@ Dedicated organic / live-room / blues-gospel 4-stem mastering utility with zero 
 - **15-ips Studer A800 & Asymmetric Triode Oxide Glow:** Gentle wooden Pultec bass/drum hug (`+1.1 dB @ 52-58 Hz`), breakdown-aware `other` low-end cleanup (`--open-low-windows`), feather-light `1.4:1` Fairchild bus glue (`~0.9 dB` peak GR), `4x` FFT-oversampled asymmetric triode/2-inch oxide even-harmonic warmth (`drive=1.40, bias=-0.18, wet=52%`), and dynamic `3.8-9.5 kHz` oxide HF silk smoothing.
 - **Subtle Mono-Safe Sun Studio Wood Room:** Light `1025`-tap Kaiser `190 Hz` Side bloom + `Other`-only `4.5 ms / 7.9 ms` Blumlein wooden-room reflections (`<-330 dB` mono fold-down error), finished through a `4x` zero-lag `-1.20 dBTP` limiter (`-12.5 LUFS` default + optional `--matched-out` A/B reference).
 - **`--v13-crystal` (Open-Headroom Crystal + Pure Vibrato Mode):** Stops brickwall crushing (`-14.5 LUFS`, `-1.40 dBTP` `5 ms` lookahead / `100 ms` release limiter at `0.000 dB` max GR, `LRA ~11.5+ LU`), tight-anchors the Studer head-bump below `75 Hz` (`+0.6 dB @ 72 Hz` + `-3.5 dB` post-tape trim), applies exact linear-phase subtractive un-veil + air recovery (`-1.9 @ 230`, `-1.3 @ 390`, `-2.5 @ 760`, `-3.1 @ 1340`, `+2.4 @ 2750`, `+4.4 @ 6600`), eliminates all short `1-45 ms` comb taps so FM pitch vibrato on harmonica/organ stays 100% pan-wobble-free, locks Side mono `<180 Hz` (`1025`-tap Kaiser FIR), adds static `0.0 ms` `+1.8 dB > 4.2 kHz` Side air, and tucks a `72 ms` pre-delayed diffuse Memphis wooden room (`280-5500 Hz`) `-16 dB` below in-band Mid strictly into Side (`<-330 dB` mono fold-down).
+
+## `razor_blade_radio_edit.py` (Phase-Locked Radio Single Splice & Studio Master)
+
+Pure NumPy + FFmpeg phase-locked single-edit and mastering utility for surgical beat-aligned radio cuts:
+- **Equal-Power Cosine Splice (`--t-out`, `--t-in`, `--xfade-ms`):** Removes dead setup bars cleanly on exact bar/beat boundaries with a centered equal-power cosine crossfade (zero clicks, zero beat-phase drift).
+- **Zero-Phase Linear EQ & Bass-Mono Stereo Widening:** Strips upstream DC bias (`0.0000%` DC) and `24 Hz` subsonic rumble, applies gentle linear-phase spectral shaping (`+0.8 dB @ 68 Hz`, `-0.7 dB @ 290 Hz`, `+0.9 dB @ 3.2 kHz`, `+1.1 dB > 10.5 kHz`), and lifts Side stereo width strictly above `240 Hz` (`--side-boost-db`) while locking sub-`90 Hz` low end mono (zero Haas delay or comb wobble).
+- **4x FFT-Oversampled True-Peak Limiting:** Calibrates integrated loudness via `ebur128` (`--target-lufs`, default `-13.2 LUFS`) and finishes cleanly to `--ceiling-dbtp` (`-1.20 dBTP`, `0` clips) in `24-bit PCM WAV` plus optional `320 kbps MP3`.
+
+### Example
+
+```bash
+python razor_blade_radio_edit.py \
+  --input "./source_mix.mp3" \
+  --out-wav "./single_radio_edit.wav" \
+  --out-mp3 "./single_radio_edit.mp3" \
+  --t-out 11.000 \
+  --t-in 66.384615 \
+  --xfade-ms 12.0 \
+  --target-lufs -13.2 \
+  --ceiling-dbtp -1.20 \
+  --side-boost-db 2.2
+```
