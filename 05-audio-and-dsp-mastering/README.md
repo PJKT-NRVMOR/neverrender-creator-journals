@@ -101,3 +101,31 @@ python razor_blade_radio_edit.py \
   --ceiling-dbtp -1.20 \
   --side-boost-db 2.2
 ```
+
+## `master_5stem_residual_engine.py` (v1.0 // Zero-Phase 5-Stem Lossless Residual & Wide-Stage Engine)
+
+Client-agnostic, 100% zero-phase 5-stem mastering utility built specifically for AI/neural 4-stem splits paired with a lossless stereo master WAV where the separator drops unmodeled instruments (such as rhythm guitars, percussion, risers, or stereo sheen) out of `other`:
+- **Auto-Lag & 5th Lossless Residual Extraction:** Strips upstream DC bias (`20 Hz` zero-phase HPF + sample mean removal), auto-verifies sample lag via FFT cross-correlation (`0-sample` alignment), computes `R = M - (V + D + B + O)`, and projects 5-stem soft STFT Wiener masks (`nperseg=4096, hop=1024, power=1.6`) directly onto the lossless stereo WAV (exact lossless reconstruction with zero AAC compression artifacts).
+- **Per-Stem Zero-Phase Sculpting:** Sub-`180 Hz` mono bass lock with kick-triggered dynamic sub pocket (`3 ms / 52 ms`) and `4x`-oversampled band-limited (`160-1500 Hz`) analog saturation; transient-preserving drum punch; zero-phase relative-ratio vocal de-esser (`6.5-10.5 kHz`) + `1.75:1` vocal glue; breakdown-aware HPF (`--open-low-windows`) and vocal-triggered mid pocket on `other + residual`.
+- **Mono-Safe Blumlein Wide-Stage & Silk-Oxide Gloss:** `1025`-tap Kaiser FIR complementary split (`220 Hz`) with chorus-blooming Side width and `Other`-only `4.5 ms / 7.9 ms` Blumlein Side reflections (`<-330 dB` algebraic mono fold-down error), finished through `1.45:1` bus glue, `4x`-oversampled asymmetric silk-oxide gloss (`0.00000%` DC), and `4x` zero-lag true-peak limiting (`-12.5 LUFS / -1.20 dBTP`).
+- **Single-Pass Studio Suite Exports:** Simultaneously renders the Release Master (`--out` + `--mp3-out`), exact loudness-matched A/B reference (`--matched-out`), vocal-free Instrumental Club Bed (`--inst-out`), isolated 5th Lossless Residual Stem (`--stem5-out`), and forensic JSON telemetry (`--metrics-json`).
+
+### Example
+
+```bash
+python master_5stem_residual_engine.py \
+  --stems-dir "./track_stems" \
+  --lossless-ref "./lossless_mix.wav" \
+  --out "./track_5stem_master.wav" \
+  --mp3-out "./track_5stem_master.mp3" \
+  --matched-out "./track_ab_matched.wav" \
+  --inst-out "./track_instrumental_club_bed.wav" \
+  --stem5-out "./track_stem5_residual.wav" \
+  --metrics-json "./forensic_master_report.json" \
+  --target-lufs -12.5 \
+  --ceiling -1.20 \
+  --verse-windows "14.0,38.0;63.0,89.0" \
+  --chorus-windows "46.5,63.0;91.5,109.5" \
+  --final-chorus-windows "132.0,157.0" \
+  --open-low-windows "109.5,131.5"
+```
