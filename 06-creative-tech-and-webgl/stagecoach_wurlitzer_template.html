@@ -1,0 +1,1809 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>NeverRender Labs // Stagecoach Wurlitzer Rube Goldberg Needle-Drop</title>
+<style>
+  :root {
+    /* NeverRender Labs v4.1 Petrol-Teal & Solar HUD Palette */
+    --nrl-void: #06090E;
+    --nrl-hud-deep: #0B222D;
+    --nrl-spine: #102E3C;
+    --nrl-petrol: #123544;
+    --nrl-elevated: #163D4F;
+    --nrl-cyan: #2CE5F6;
+    --nrl-ice: #67E8F9;
+    --nrl-solar: #E8451E;
+    --nrl-solar-hi: #FF6B2B;
+    --nrl-amber: #FF8C42;
+    --nrl-mint: #00FF88;
+    --nrl-white: #FFFFFF;
+    --nrl-text: #F4FAFC;
+    --nrl-muted: #93B7C4;
+    --nrl-border: rgba(44, 229, 246, 0.24);
+    --nrl-border-strong: rgba(44, 229, 246, 0.55);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--nrl-void);
+    color: var(--nrl-text);
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+
+  #app {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: radial-gradient(circle at 50% 44%, #0B1B24 0%, #06090E 78%);
+  }
+
+  /* Top Telemetry Bar */
+  .top-bar {
+    position: absolute;
+    top: 10px;
+    left: 12px;
+    right: 12px;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    background: rgba(11, 34, 45, 0.84);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid var(--nrl-border);
+    border-radius: 10px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    transition: opacity 0.25s ease, transform 0.25s ease;
+  }
+
+  .brand-group {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .brand-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--nrl-cyan);
+    box-shadow: 0 0 10px var(--nrl-cyan);
+    flex-shrink: 0;
+  }
+
+  .brand-title {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.11em;
+    text-transform: uppercase;
+    color: var(--nrl-white);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .brand-sub {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    color: var(--nrl-ice);
+    opacity: 0.85;
+    white-space: nowrap;
+  }
+
+  .telemetry-pills {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    background: rgba(16, 46, 60, 0.9);
+    border: 1px solid var(--nrl-border);
+    color: var(--nrl-text);
+  }
+
+  .pill-state { border-color: rgba(44, 229, 246, 0.45); color: var(--nrl-cyan); }
+  .pill-state.active-wax {
+    border-color: rgba(0, 255, 136, 0.7);
+    color: var(--nrl-mint);
+    background: rgba(0, 255, 136, 0.12);
+    box-shadow: 0 0 14px rgba(0, 255, 136, 0.25);
+  }
+  .pill-state.active-run {
+    border-color: rgba(255, 140, 66, 0.65);
+    color: var(--nrl-amber);
+    background: rgba(232, 69, 30, 0.14);
+  }
+
+  .led {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--nrl-cyan);
+    box-shadow: 0 0 8px var(--nrl-cyan);
+  }
+  .active-wax .led { background: var(--nrl-mint); box-shadow: 0 0 10px var(--nrl-mint); }
+  .active-run .led { background: var(--nrl-amber); box-shadow: 0 0 10px var(--nrl-amber); }
+
+  /* Main Stage Viewport */
+  #stage-wrap {
+    position: relative;
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+
+  canvas#stage {
+    width: 100%;
+    height: 100%;
+    display: block;
+    cursor: pointer;
+  }
+
+  /* Bottom Control Dock */
+  .dock-wrap {
+    position: absolute;
+    bottom: 10px;
+    left: 12px;
+    right: 12px;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: none;
+    transition: opacity 0.25s ease, transform 0.25s ease;
+  }
+
+  .dock-panel {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
+    background: rgba(11, 34, 45, 0.88);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid var(--nrl-border);
+    border-radius: 11px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+  }
+
+  .btn-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  button.nrl-btn, label.nrl-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-radius: 7px;
+    border: 1px solid var(--nrl-border);
+    background: var(--nrl-spine);
+    color: var(--nrl-text);
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: all 0.14s ease;
+    white-space: nowrap;
+  }
+
+  button.nrl-btn:hover, label.nrl-btn:hover {
+    background: var(--nrl-elevated);
+    border-color: var(--nrl-cyan);
+    color: var(--nrl-white);
+    box-shadow: 0 0 12px rgba(44, 229, 246, 0.22);
+  }
+
+  button.nrl-btn:active { transform: translateY(1px); }
+
+  button.btn-solar {
+    background: linear-gradient(135deg, var(--nrl-solar) 0%, var(--nrl-solar-hi) 100%);
+    border-color: rgba(255, 180, 130, 0.65);
+    color: var(--nrl-white);
+    box-shadow: 0 0 16px rgba(232, 69, 30, 0.35);
+  }
+  button.btn-solar:hover {
+    background: linear-gradient(135deg, #F04E26 0%, #FF7C40 100%);
+    border-color: #FFD2B8;
+    box-shadow: 0 0 22px rgba(255, 107, 43, 0.55);
+  }
+
+  button.btn-cyan.is-on {
+    background: rgba(44, 229, 246, 0.18);
+    border-color: var(--nrl-cyan);
+    color: var(--nrl-cyan);
+    box-shadow: 0 0 14px rgba(44, 229, 246, 0.28);
+  }
+
+  button.btn-mint.is-on {
+    background: rgba(0, 255, 136, 0.16);
+    border-color: var(--nrl-mint);
+    color: var(--nrl-mint);
+    box-shadow: 0 0 14px rgba(0, 255, 136, 0.28);
+  }
+
+  button.btn-muted {
+    border-color: rgba(255, 140, 66, 0.55);
+    color: var(--nrl-amber);
+    background: rgba(232, 69, 30, 0.14);
+  }
+
+  .slider-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    background: rgba(6, 9, 14, 0.48);
+    border: 1px solid rgba(44, 229, 246, 0.2);
+  }
+
+  .slider-label {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--nrl-ice);
+    white-space: nowrap;
+  }
+
+  input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 112px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(44, 229, 246, 0.26);
+    outline: none;
+    cursor: pointer;
+  }
+
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: var(--nrl-cyan);
+    border: 2px solid var(--nrl-void);
+    box-shadow: 0 0 8px var(--nrl-cyan);
+  }
+
+  /* Fabricator Knolled Part Tray */
+  .fab-tray {
+    pointer-events: auto;
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    background: rgba(11, 34, 45, 0.94);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid var(--nrl-border-strong);
+    border-radius: 11px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.7);
+  }
+
+  .fab-tray.open { display: flex; flex-wrap: wrap; }
+
+  .fab-items {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .fab-card {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+    border-radius: 8px;
+    background: rgba(6, 9, 14, 0.58);
+    border: 1px solid rgba(44, 229, 246, 0.24);
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+
+  .fab-card:hover { border-color: var(--nrl-cyan); background: rgba(22, 61, 79, 0.75); }
+  .fab-card.selected {
+    border-color: var(--nrl-solar-hi);
+    background: rgba(232, 69, 30, 0.2);
+    box-shadow: 0 0 12px rgba(255, 107, 43, 0.35);
+  }
+
+  .fab-thumb {
+    width: 34px;
+    height: 34px;
+    object-fit: contain;
+    filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.75));
+  }
+
+  .fab-meta {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.2;
+  }
+
+  .fab-name {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--nrl-white);
+    letter-spacing: 0.03em;
+  }
+
+  .fab-sub {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 9.5px;
+    color: var(--nrl-muted);
+  }
+
+  /* Clean-Cam Floating Restore Button */
+  #hud-restore {
+    position: absolute;
+    top: 10px;
+    right: 12px;
+    z-index: 30;
+    display: none;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(44, 229, 246, 0.35);
+    background: rgba(11, 34, 45, 0.52);
+    color: var(--nrl-ice);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    cursor: pointer;
+    opacity: 0.45;
+    transition: opacity 0.15s ease;
+  }
+  #hud-restore:hover { opacity: 1; background: rgba(11, 34, 45, 0.9); }
+
+  body.clean-cam .top-bar,
+  body.clean-cam .dock-wrap {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(8px);
+  }
+  body.clean-cam #hud-restore { display: inline-flex; }
+
+  .hint-strip {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 10.5px;
+    color: var(--nrl-muted);
+    letter-spacing: 0.03em;
+  }
+  .hint-strip b { color: var(--nrl-ice); }
+</style>
+</head>
+<body>
+<div id="app">
+  <!-- Top Telemetry Bar -->
+  <div class="top-bar">
+    <div class="brand-group">
+      <span class="brand-dot"></span>
+      <span class="brand-title">NeverRender Labs // Stagecoach Wurlitzer</span>
+      <span class="brand-sub">NB3 RGBA KNOLLING + 2D RIGID-BODY NEEDLE DROP</span>
+    </div>
+    <div class="telemetry-pills">
+      <span class="pill pill-state" id="state-pill">
+        <span class="led"></span>
+        <span id="state-text">IDLE // READY FOR QUARTER</span>
+      </span>
+      <span class="pill" id="track-pill">45-RPM: SYNTH DARK-DISCO (121.87 BPM)</span>
+      <button class="nrl-btn btn-muted" id="btn-audio" title="Opt-in Audio (Muted on boot)">AUDIO: MUTED</button>
+      <button class="nrl-btn" id="btn-clean" title="Hide HUD for clean 16:9 screen capture (H)">CLEAN CAM (H)</button>
+    </div>
+  </div>
+
+  <!-- Restore HUD Pill in Clean-Cam Mode -->
+  <button id="hud-restore">SHOW HUD (H)</button>
+
+  <!-- Main Interactive 16:9 Acrylic-Sandwich Viewport -->
+  <div id="stage-wrap">
+    <canvas id="stage"></canvas>
+  </div>
+
+  <!-- Bottom Studio Controls & Fabricator Tray -->
+  <div class="dock-wrap">
+    <!-- Fabricator Mode Knolled Part Tray -->
+    <div class="fab-tray" id="fab-tray">
+      <div class="fab-items" id="fab-items"></div>
+      <div class="btn-row">
+        <span class="hint-strip">CLICK INSIDE GLASS BELLY TO SNAP PART // <b>R</b> ROTATE</span>
+        <button class="nrl-btn" id="btn-fab-rot">ROTATE: -22 DEG</button>
+        <button class="nrl-btn" id="btn-fab-undo">UNDO</button>
+        <button class="nrl-btn" id="btn-fab-clear">CLEAR PARTS</button>
+      </div>
+    </div>
+
+    <!-- Primary Controls Dock -->
+    <div class="dock-panel">
+      <div class="btn-row">
+        <button class="nrl-btn btn-solar" id="btn-quarter" title="Drop a quarter into the roller-chain lift (Q)">INSERT QUARTER (Q)</button>
+        <button class="nrl-btn" id="btn-solenoid" title="Fire upper twin copper solenoid kicker (Space)">FIRE SOLENOID (SPACE)</button>
+        <button class="nrl-btn" id="btn-reset" title="Lift brass tonearm & reset machine (X)">LIFT ARM / RESET</button>
+      </div>
+
+      <div class="btn-row">
+        <div class="slider-group">
+          <span class="slider-label">X-RAY CUTAWAY</span>
+          <input type="range" id="morph-slider" min="0" max="100" value="100" />
+          <span class="slider-label" id="morph-val">100%</span>
+        </div>
+        <button class="nrl-btn btn-cyan" id="btn-boomerang" title="Animate 0% to 100% cutaway scan sweep">BOOMERANG MORPH</button>
+      </div>
+
+      <div class="btn-row">
+        <button class="nrl-btn btn-cyan" id="btn-zoom" title="Toggle Macro Glass Belly vs Full 16:9 Diner (Z)">MACRO BELLY (Z)</button>
+        <button class="nrl-btn btn-cyan" id="btn-fab" title="Open NB3 Knolled Hardware Part Tray (F)">FABRICATOR TRAY (F)</button>
+        <button class="nrl-btn btn-mint" id="btn-loop" title="Auto-recirculate spent bearings">LOOP: OFF</button>
+        <label class="nrl-btn" title="Load your own 45-RPM audio file (e.g. And From The Cup master)">
+          LOAD 45-RPM TRACK
+          <input type="file" id="audio-file" accept="audio/*" style="display:none" />
+        </label>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+/*__NB3_ASSETS_INJECT__*/
+
+(() => {
+  "use strict";
+
+  const STAGE_W = 1344;
+  const STAGE_H = 756;
+  const BPM = 121.87;
+  const BEAT_SEC = 60 / BPM;
+
+  // Glass Belly Cutaway Bounding Box in 1344x756 Pixel Coordinates
+  const BELLY = { x0: 598, y0: 230, x1: 765, y1: 575 };
+
+  // Turntable & Tonearm Exact Pixel Coordinates Locked to Cutaway v3
+  const PLATTER = { x: 679, y: 516, r: 49, vinylR: 38 };
+  const TONEARM = { pivotX: 740, pivotY: 464, restAngle: 0.11, playAngle: 0.42, len: 96 };
+
+  // Chain Lift Exact Vertical Shaft
+  const LIFT = { x: 617, yBottom: 494, yTop: 258, speed: 195 };
+
+  // Upper Twin Copper Solenoid Kicker
+  const SOLENOID = { x: 716, y: 274, kickX: 734, kickY: 306, r: 22 };
+
+  // Dual Glowing Amber Vacuum-Relay Tubes
+  const TUBES = [
+    { x: 721, y: 355, w: 20, h: 52, glow: 0.22 },
+    { x: 743, y: 355, w: 20, h: 52, glow: 0.22 }
+  ];
+
+  // Four Meshed Brass Escapement Gears (Left-Center Gear Column)
+  const GEARS = [
+    { x: 644, y: 342, r: 14, sprite: "gear_1", angle: 0, omega: 0, dir: 1 },
+    { x: 644, y: 370, r: 15, sprite: "gear_2", angle: 0.3, omega: 0, dir: -1 },
+    { x: 644, y: 396, r: 13, sprite: "gear_3", angle: 0.1, omega: 0, dir: 1 },
+    { x: 644, y: 428, r: 19, sprite: "gear_1", angle: 0.5, omega: 0, dir: -1 }
+  ];
+
+  // Weighted Brass Bell-Crank Seesaw Lever
+  const SEESAW = {
+    x: 676, y: 458, halfLen: 42,
+    angle: -0.14, omega: 0,
+    minA: -0.20, maxA: 0.28,
+    tripped: false
+  };
+
+  // Core Fixed Brass Ramps & Helix Segments inside the Cutaway Belly (Headless-Verified 6.55s Chain)
+  const FIXED_RAMPS = [
+    // Upper Chute #1: Lift exit down-right toward Twin Copper Solenoid
+    { x1: 624, y1: 276, x2: 722, y2: 290, bounce: 0.20, friction: 0.008 },
+    // Upper-Mid Chute #2: Solenoid catch down-left onto Gear 1 + Helix Turn 1
+    { x1: 760, y1: 310, x2: 674, y2: 325, bounce: 0.20, friction: 0.008 },
+    // Helix Turn 1: Left-to-right past Gear 1 toward Vacuum Tube 1
+    { x1: 662, y1: 356, x2: 716, y2: 370, bounce: 0.18, friction: 0.008, tubeIdx: 0 },
+    // Helix Turn 2: Right-to-left past Vacuum Tube 2 into Gear 3
+    { x1: 764, y1: 382, x2: 674, y2: 400, bounce: 0.18, friction: 0.008, tubeIdx: 1 },
+    // Helix Turn 3: Left-to-right past Gear 4 directly over Seesaw right arm
+    { x1: 664, y1: 424, x2: 684, y2: 430, bounce: 0.16, friction: 0.008 },
+    // Right-side outer funnel guide directing spent balls cleanly past platter
+    { x1: 722, y1: 474, x2: 746, y2: 490, bounce: 0.18, friction: 0.01 }
+  ];
+
+  // ---------------------------------------------------------------------------
+  // Asset Loader (Embedded Zero-CDN Base64 Plates & 4-Channel RGBA Sprites)
+  // ---------------------------------------------------------------------------
+  const ASSETS = window.__NB3_ASSETS__ || { stage: { w: STAGE_W, h: STAGE_H }, plates: {}, sprites: {} };
+  const IMGS = { base: null, cutaway: null, sprites: {} };
+  let assetsReady = false;
+
+  function loadImg(src) {
+    return new Promise((resolve) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = () => resolve(null);
+      im.src = src;
+    });
+  }
+
+  async function initAssets() {
+    const tasks = [];
+    if (ASSETS.plates.base) tasks.push(loadImg(ASSETS.plates.base).then((im) => (IMGS.base = im)));
+    if (ASSETS.plates.cutaway) tasks.push(loadImg(ASSETS.plates.cutaway).then((im) => (IMGS.cutaway = im)));
+    for (const [name, meta] of Object.entries(ASSETS.sprites || {})) {
+      tasks.push(loadImg(meta.src).then((im) => (IMGS.sprites[name] = im)));
+    }
+    await Promise.all(tasks);
+    assetsReady = true;
+    buildFabricatorTray();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Opt-In Web Audio Foley + 121.87 BPM Dark-Disco Synthesizer + User 45 Loader
+  // Hardwired 100% MUTED on boot (Zero AudioContext created until user clicks!)
+  // ---------------------------------------------------------------------------
+  let audioEnabled = false;
+  let audioCtx = null;
+  let userAudioEl = null;
+  let userTrackName = "";
+  let grooveTimer = null;
+  let grooveStep = 0;
+
+  function ensureAudioCtx() {
+    if (!audioEnabled) return null;
+    if (!audioCtx) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (Ctx) audioCtx = new Ctx();
+    }
+    if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+    return audioCtx;
+  }
+
+  function playTone(freq, dur, type, vol, slideTo) {
+    const ctx = ensureAudioCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = type || "sine";
+    osc.frequency.setValueAtTime(freq, now);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), now + dur);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(vol, now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  }
+
+  function playNoiseBurst(dur, filterFreq, q, vol) {
+    const ctx = ensureAudioCtx();
+    if (!ctx) return;
+    const bufLen = Math.max(1, Math.floor(ctx.sampleRate * dur));
+    const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufLen * 0.35));
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const filt = ctx.createBiquadFilter();
+    filt.type = "bandpass";
+    filt.frequency.value = filterFreq;
+    filt.Q.value = q;
+    const g = ctx.createGain();
+    g.gain.value = vol;
+    src.connect(filt);
+    filt.connect(g);
+    g.connect(ctx.destination);
+    src.start();
+  }
+
+  function sfxCoinDrop() {
+    playTone(2460, 0.14, "triangle", 0.08);
+    setTimeout(() => playTone(3790, 0.18, "sine", 0.06), 38);
+  }
+
+  function sfxChainTick() {
+    playNoiseBurst(0.018, 2200, 3.2, 0.035);
+  }
+
+  function sfxSolenoidSnap() {
+    playTone(135, 0.09, "sine", 0.16, 48);
+    playNoiseBurst(0.035, 1900, 2.0, 0.08);
+  }
+
+  function sfxGearClack(speed) {
+    const f = 900 + Math.min(900, Math.abs(speed) * 4);
+    playNoiseBurst(0.022, f, 4.0, 0.045);
+  }
+
+  function sfxTubeChime(idx) {
+    playTone(idx === 0 ? 523.25 : 659.25, 0.24, "sine", 0.065);
+  }
+
+  function sfxNeedleDrop() {
+    playNoiseBurst(0.09, 3200, 1.1, 0.085);
+    playTone(95, 0.11, "sine", 0.14, 42);
+  }
+
+  // Crisp procedural 121.87 BPM dark-disco funk bed when no external file is loaded
+  const BASS_SEQ = [82.41, 0, 82.41, 98.0, 110.0, 0, 98.0, 123.47, 82.41, 0, 146.83, 0, 123.47, 110.0, 98.0, 73.42];
+  function startMusicPlayback() {
+    if (!audioEnabled) return;
+    if (userAudioEl) {
+      userAudioEl.currentTime = 0;
+      userAudioEl.play().catch(() => {});
+      return;
+    }
+    stopMusicPlayback();
+    grooveStep = 0;
+    const sixteenthMs = (BEAT_SEC / 4) * 1000;
+    const tick = () => {
+      if (!audioEnabled || !needleOnWax || userAudioEl) return;
+      const step = grooveStep % 16;
+      // Kick on 4-on-the-floor
+      if (step % 4 === 0) playTone(122, 0.13, "sine", 0.16, 44);
+      // Crisp hi-hat offbeat
+      if (step % 4 === 2) playNoiseBurst(0.045, 7600, 1.8, 0.045);
+      // Snare / disco clap on 2 & 4
+      if (step === 4 || step === 12) playNoiseBurst(0.09, 1750, 0.9, 0.075);
+      // Funk octave bass
+      const note = BASS_SEQ[step];
+      if (note > 0) playTone(note, 0.14, "sawtooth", 0.055, note * 0.99);
+      // Warm Rhodes chord stab on beat 1 and syncopated 10
+      if (step === 0 || step === 10) {
+        playTone(329.63, 0.32, "triangle", 0.032);
+        playTone(392.00, 0.32, "triangle", 0.028);
+        playTone(493.88, 0.32, "triangle", 0.025);
+      }
+      // Faint vinyl crackle tick
+      if (Math.random() < 0.25) playNoiseBurst(0.012, 4600, 2.5, 0.015);
+      grooveStep++;
+    };
+    tick();
+    grooveTimer = setInterval(tick, sixteenthMs);
+  }
+
+  function stopMusicPlayback() {
+    if (grooveTimer) {
+      clearInterval(grooveTimer);
+      grooveTimer = null;
+    }
+    if (userAudioEl) {
+      userAudioEl.pause();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Simulation State
+  // ---------------------------------------------------------------------------
+  let morphTarget = 1.0;
+  let morphCurrent = 1.0;
+  let boomerangActive = false;
+  let boomerangDir = -1;
+  let scanY = -1;
+
+  let macroZoom = false;
+  let camZoom = 1.0;
+  let camCx = STAGE_W * 0.5;
+  let camCy = STAGE_H * 0.5;
+
+  let loopMode = false;
+  let fabOpen = false;
+  let fabSelected = "gear_bumper";
+  let fabAngleDeg = -22;
+  const customParts = [];
+
+  let chainOffset = 0;
+  let chainTickAccum = 0;
+  let solenoidKickAnim = 0;
+  let solenoidCooldown = 0;
+
+  let platterAngle = 0;
+  let platterOmega = 0.45; // slow idle standby hum
+  let tonearmAngle = TONEARM.restAngle;
+  let tonearmTarget = TONEARM.restAngle;
+  let needleOnWax = false;
+  let musicStartTime = 0;
+
+  const balls = [];
+  const sparks = [];
+  let hoverStagePos = null;
+
+  // Fabricator Mode Catalog (all 4 backed by real sliced NB3 RGBA hardware sprites!)
+  const FAB_CATALOG = [
+    { id: "gear_bumper", name: "Brass Bumper Gear", sub: "Spinning Rebouncer", sprite: "gear_3", r: 17 },
+    { id: "solenoid_kicker", name: "Copper Solenoid", sub: "EM Impulse Kicker", sprite: "solenoid_single", r: 18 },
+    { id: "brass_rail", name: "Slotted Brass Chute", sub: "Angled Guide Rail", sprite: "brass_chute", len: 74 },
+    { id: "vacuum_relay", name: "Amber Vacuum Relay", sub: "Glow Sensor Chime", sprite: "vacuum_tube_arc", r: 16 }
+  ];
+
+  // ---------------------------------------------------------------------------
+  // Physics Helpers
+  // ---------------------------------------------------------------------------
+  function spawnSparks(x, y, color, count, speed) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = (0.35 + Math.random() * 0.75) * (speed || 130);
+      sparks.push({
+        x, y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 24,
+        life: 0.25 + Math.random() * 0.35,
+        maxLife: 0.6,
+        color,
+        size: 1.4 + Math.random() * 2.2
+      });
+    }
+  }
+
+  function insertQuarter() {
+    // Ensure cutaway is visible so user sees the guts immediately
+    if (morphTarget < 0.85) {
+      morphTarget = 1.0;
+      morphSlider.value = 100;
+      morphValEl.textContent = "100%";
+      boomerangActive = false;
+    }
+    balls.push({
+      x: LIFT.x,
+      y: LIFT.yBottom,
+      vx: 0,
+      vy: 0,
+      r: 6.5,
+      rot: 0,
+      mode: "lift",
+      kickedTop: false,
+      age: 0,
+      tubeHit: [false, false]
+    });
+    sfxCoinDrop();
+    spawnSparks(LIFT.x, LIFT.yBottom, "#FF8C42", 12, 110);
+    setMachineState("CHAIN LIFT // ELEVATING BEARING", "active-run");
+  }
+
+  function fireSolenoid(manual) {
+    solenoidKickAnim = 1.0;
+    solenoidCooldown = 0.22;
+    sfxSolenoidSnap();
+    spawnSparks(SOLENOID.kickX - 8, SOLENOID.kickY, "#2CE5F6", 16, 175);
+    spawnSparks(SOLENOID.kickX - 8, SOLENOID.kickY, "#FF6B2B", 8, 120);
+
+    // Kick any nearby bearings in the upper-right solenoid bay
+    for (const b of balls) {
+      if (b.mode !== "free") continue;
+      const dx = b.x - SOLENOID.kickX;
+      const dy = b.y - SOLENOID.kickY;
+      const dist = Math.hypot(dx, dy);
+      if (dist < (manual ? 68 : 42)) {
+        b.vx = -125;
+        b.vy = 22;
+        b.kickedTop = true;
+      }
+    }
+
+    // Also fire any user-placed Fabricator Copper Solenoids on manual Space press!
+    if (manual) {
+      for (const p of customParts) {
+        if (p.type === "solenoid_kicker") {
+          p.pulse = 1.0;
+          spawnSparks(p.x, p.y, "#2CE5F6", 10, 140);
+          for (const b of balls) {
+            if (b.mode !== "free") continue;
+            if (Math.hypot(b.x - p.x, b.y - p.y) < 42) {
+              const rad = (p.angleDeg * Math.PI) / 180;
+              b.vx += Math.cos(rad) * 190;
+              b.vy += Math.sin(rad) * 190 - 45;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  function engageNeedleDrop() {
+    if (SEESAW.tripped) return;
+    SEESAW.tripped = true;
+    tonearmTarget = TONEARM.playAngle;
+    spawnSparks(TONEARM.pivotX, TONEARM.pivotY, "#FF8C42", 18, 130);
+    spawnSparks(PLATTER.x, PLATTER.y, "#00FF88", 12, 95);
+    setMachineState("SEESAW LATCHED // DROPPING TONEARM", "active-run");
+  }
+
+  function resetMachine() {
+    balls.length = 0;
+    SEESAW.tripped = false;
+    SEESAW.angle = -0.14;
+    SEESAW.omega = 0;
+    tonearmTarget = TONEARM.restAngle;
+    needleOnWax = false;
+    stopMusicPlayback();
+    TUBES.forEach((t) => (t.glow = 0.22));
+    setMachineState("IDLE // READY FOR QUARTER", "");
+  }
+
+  function collideSegment(b, x1, y1, x2, y2, bounce, friction) {
+    const vx = x2 - x1;
+    const vy = y2 - y1;
+    const lenSq = vx * vx + vy * vy;
+    if (lenSq < 1e-4) return false;
+    let t = ((b.x - x1) * vx + (b.y - y1) * vy) / lenSq;
+    t = Math.max(0, Math.min(1, t));
+    const cx = x1 + t * vx;
+    const cy = y1 + t * vy;
+    const dx = b.x - cx;
+    const dy = b.y - cy;
+    const dist = Math.hypot(dx, dy);
+    const minD = b.r + 2.2;
+    if (dist < minD && dist > 1e-4) {
+      const nx = dx / dist;
+      const ny = dy / dist;
+      b.x += nx * (minD - dist);
+      b.y += ny * (minD - dist);
+      const vn = b.vx * nx + b.vy * ny;
+      if (vn < 0) {
+        const tx = -ny;
+        const ty = nx;
+        const vt = b.vx * tx + b.vy * ty;
+        const newVn = -vn * (bounce || 0.22);
+        const newVt = vt * (1 - (friction || 0.015));
+        b.vx = nx * newVn + tx * newVt;
+        b.vy = ny * newVn + ty * newVt;
+        b.rot += newVt * 0.0025;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function collideCircle(b, cx, cy, cr, bounce) {
+    const dx = b.x - cx;
+    const dy = b.y - cy;
+    const dist = Math.hypot(dx, dy);
+    const minD = b.r + cr;
+    if (dist < minD && dist > 1e-4) {
+      const nx = dx / dist;
+      const ny = dy / dist;
+      b.x += nx * (minD - dist);
+      b.y += ny * (minD - dist);
+      const vn = b.vx * nx + b.vy * ny;
+      if (vn < 0) {
+        b.vx -= (1 + bounce) * vn * nx;
+        b.vy -= (1 + bounce) * vn * ny;
+        if (nx > 0.25) b.vx = Math.max(b.vx, 65);
+        return Math.abs(vn);
+      }
+      return 1;
+    }
+    return 0;
+  }
+
+  function spinGearTrain(hitIdx, impulse) {
+    const baseOmega = Math.max(4.5, Math.min(14.0, impulse * 0.08 + 5.0));
+    GEARS.forEach((g, idx) => {
+      const sign = (idx % 2 === hitIdx % 2) ? 1 : -1;
+      g.omega = sign * baseOmega * (GEARS[hitIdx].r / g.r);
+    });
+  }
+
+  function stepPhysics(dt) {
+    // 1. Cutaway Morph & Boomerang Sweep
+    if (boomerangActive) {
+      morphTarget += boomerangDir * dt * 0.72;
+      if (morphTarget <= 0) {
+        morphTarget = 0;
+        boomerangDir = 1;
+      } else if (morphTarget >= 1) {
+        morphTarget = 1;
+        boomerangActive = false;
+        btnBoomerang.classList.remove("is-on");
+      }
+      morphSlider.value = Math.round(morphTarget * 100);
+      morphValEl.textContent = `${Math.round(morphTarget * 100)}%`;
+      scanY = BELLY.y0 + (BELLY.y1 - BELLY.y0) * (1 - morphTarget);
+    } else {
+      scanY = -1;
+    }
+    morphCurrent += (morphTarget - morphCurrent) * Math.min(1, dt * 11);
+
+    // 2. Camera Macro Zoom Spring
+    const targetZoom = macroZoom ? 2.08 : 1.0;
+    const targetCx = macroZoom ? 681 : STAGE_W * 0.5;
+    const targetCy = macroZoom ? 404 : STAGE_H * 0.5;
+    camZoom += (targetZoom - camZoom) * Math.min(1, dt * 8);
+    camCx += (targetCx - camCx) * Math.min(1, dt * 8);
+    camCy += (targetCy - camCy) * Math.min(1, dt * 8);
+
+    // 3. Solenoid & Vacuum Tube Decays
+    if (solenoidKickAnim > 0) solenoidKickAnim = Math.max(0, solenoidKickAnim - dt * 4.5);
+    if (solenoidCooldown > 0) solenoidCooldown = Math.max(0, solenoidCooldown - dt);
+    for (const t of TUBES) {
+      const floorGlow = needleOnWax ? 0.62 : 0.22;
+      t.glow += (floorGlow - t.glow) * Math.min(1, dt * 2.2);
+    }
+
+    // 4. Meshed Brass Gears Rotation
+    const minGearOmega = needleOnWax ? 2.4 : 0;
+    for (let i = 0; i < GEARS.length; i++) {
+      const g = GEARS[i];
+      if (needleOnWax && Math.abs(g.omega) < minGearOmega) {
+        g.omega += (g.dir * minGearOmega - g.omega) * Math.min(1, dt * 3);
+      } else {
+        g.omega *= Math.pow(0.45, dt);
+      }
+      g.angle += g.omega * dt;
+    }
+
+    // 5. Spinning 45-RPM Platter & Articulated Brass Tonearm
+    const targetPlatterOmega = (needleOnWax || SEESAW.tripped) ? 4.712 : 0.42; // 45 RPM = 4.712 rad/s
+    platterOmega += (targetPlatterOmega - platterOmega) * Math.min(1, dt * 3.8);
+    platterAngle += platterOmega * dt;
+
+    const prevArm = tonearmAngle;
+    tonearmAngle += (tonearmTarget - tonearmAngle) * Math.min(1, dt * 6.5);
+    if (SEESAW.tripped && !needleOnWax && prevArm < 0.395 && tonearmAngle >= 0.395) {
+      needleOnWax = true;
+      musicStartTime = performance.now() * 0.001;
+      sfxNeedleDrop();
+      startMusicPlayback();
+      spawnSparks(701, 538, "#00FF88", 16, 85);
+      setMachineState("NEEDLE ON WAX // 45 RPM // 121.87 BPM", "active-wax");
+    }
+
+    // 6. Seesaw Spring Return & Physical Bell-Crank Latch Detection
+    const seesawRest = SEESAW.tripped ? 0.22 : -0.14;
+    SEESAW.omega += (seesawRest - SEESAW.angle) * 14 * dt;
+    SEESAW.omega *= Math.pow(0.18, dt);
+    SEESAW.angle = Math.max(SEESAW.minA, Math.min(SEESAW.maxA, SEESAW.angle + SEESAW.omega * dt));
+    if (!SEESAW.tripped && SEESAW.angle > 0.04) {
+      engageNeedleDrop();
+    }
+
+    // 7. Chain Lift Belt Motion
+    const hasLiftBall = balls.some((b) => b.mode === "lift");
+    if (hasLiftBall || needleOnWax) {
+      const liftSpd = hasLiftBall ? LIFT.speed : 34;
+      chainOffset = (chainOffset + liftSpd * dt) % 16;
+      if (hasLiftBall) {
+        chainTickAccum += dt;
+        if (chainTickAccum > 0.085) {
+          chainTickAccum = 0;
+          sfxChainTick();
+        }
+      }
+    }
+
+    // 8. Custom Fabricator Part Decays
+    for (const p of customParts) {
+      if (p.pulse > 0) p.pulse = Math.max(0, p.pulse - dt * 3.5);
+      if (p.type === "gear_bumper") {
+        p.rot = (p.rot || 0) + (p.omega || 0) * dt;
+        p.omega = (p.omega || 0) * Math.pow(0.35, dt);
+      }
+    }
+
+    // 9. Sub-Stepped 2D Rigid-Body Ball Physics (4x sub-steps for zero tunneling)
+    const subSteps = 4;
+    const sdt = dt / subSteps;
+
+    for (let i = balls.length - 1; i >= 0; i--) {
+      const b = balls[i];
+      b.age += dt;
+
+      if (b.mode === "lift") {
+        b.x = LIFT.x;
+        b.y -= LIFT.speed * dt;
+        if (b.y <= LIFT.yTop) {
+          b.y = LIFT.yTop;
+          b.mode = "free";
+          b.vx = 115;
+          b.vy = -12;
+          spawnSparks(LIFT.x + 6, LIFT.yTop, "#FF8C42", 7, 80);
+          setMachineState("CASCADE // BRASS CHUTES & SOLENOID", "active-run");
+        }
+        continue;
+      }
+
+      for (let s = 0; s < subSteps; s++) {
+        b.vy += 940 * sdt; // Crisp mechanical gravity
+        b.x += b.vx * sdt;
+        b.y += b.vy * sdt;
+        b.rot += b.vx * sdt * 0.14;
+
+        // Acrylic Cutaway Inner Walls
+        if (b.x < BELLY.x0 + b.r) { b.x = BELLY.x0 + b.r; b.vx = Math.abs(b.vx) * 0.55; }
+        if (b.x > BELLY.x1 - b.r) { b.x = BELLY.x1 - b.r; b.vx = -Math.abs(b.vx) * 0.55; }
+        if (b.y < BELLY.y0 + b.r) { b.y = BELLY.y0 + b.r; b.vy = Math.abs(b.vy) * 0.4; }
+
+        // Auto-Fire Upper Copper Solenoid when bearing drops off Chute #1 into trigger bay
+        if (!b.kickedTop && solenoidCooldown <= 0 && b.x > 724 && b.x < 762 && b.y > 292 && b.y < 326) {
+          fireSolenoid(false);
+        }
+
+        // Fixed Brass Ramps & Helix Chutes
+        for (const r of FIXED_RAMPS) {
+          const hit = collideSegment(b, r.x1, r.y1, r.x2, r.y2, r.bounce, r.friction);
+          if (hit && r.tubeIdx !== undefined && !b.tubeHit[r.tubeIdx]) {
+            b.tubeHit[r.tubeIdx] = true;
+            TUBES[r.tubeIdx].glow = 1.45;
+            sfxTubeChime(r.tubeIdx);
+            spawnSparks(TUBES[r.tubeIdx].x, TUBES[r.tubeIdx].y, "#FF8C42", 10, 95);
+          }
+        }
+
+        // Four Meshed Brass Escapement Gears
+        for (let gi = 0; gi < GEARS.length; gi++) {
+          const g = GEARS[gi];
+          const imp = collideCircle(b, g.x, g.y, g.r, 0.36);
+          if (imp > 0) {
+            spinGearTrain(gi, imp);
+            if (imp > 24) {
+              sfxGearClack(imp);
+              spawnSparks(b.x, b.y, "#FF8C42", 5, 85);
+            }
+          }
+        }
+
+        // Weighted Brass Seesaw Beam
+        const cosA = Math.cos(SEESAW.angle);
+        const sinA = Math.sin(SEESAW.angle);
+        const sx1 = SEESAW.x - cosA * SEESAW.halfLen;
+        const sy1 = SEESAW.y - sinA * SEESAW.halfLen;
+        const sx2 = SEESAW.x + cosA * SEESAW.halfLen;
+        const sy2 = SEESAW.y + sinA * SEESAW.halfLen;
+        if (collideSegment(b, sx1, sy1, sx2, sy2, 0.14, 0.015)) {
+          const leverArm = b.x - SEESAW.x;
+          SEESAW.omega += (leverArm * 0.24) * sdt * 60;
+        }
+
+        // User-Placed Fabricator Mode Hardware Parts
+        for (const p of customParts) {
+          if (p.type === "gear_bumper") {
+            const imp = collideCircle(b, p.x, p.y, p.r, 0.82);
+            if (imp > 0) {
+              p.omega = (b.vx >= 0 ? 1 : -1) * 14;
+              p.pulse = 1.0;
+              sfxGearClack(imp + 80);
+              spawnSparks(b.x, b.y, "#FF8C42", 10, 140);
+            }
+          } else if (p.type === "solenoid_kicker") {
+            const dist = Math.hypot(b.x - p.x, b.y - p.y);
+            if (dist < p.r + b.r + 4 && p.pulse < 0.2) {
+              const rad = (p.angleDeg * Math.PI) / 180;
+              b.vx = Math.cos(rad) * 240;
+              b.vy = Math.sin(rad) * 240 - 65;
+              p.pulse = 1.0;
+              sfxSolenoidSnap();
+              spawnSparks(p.x, p.y, "#2CE5F6", 14, 170);
+            }
+          } else if (p.type === "brass_rail") {
+            const rad = (p.angleDeg * Math.PI) / 180;
+            const hl = p.len * 0.5;
+            collideSegment(
+              b,
+              p.x - Math.cos(rad) * hl,
+              p.y - Math.sin(rad) * hl,
+              p.x + Math.cos(rad) * hl,
+              p.y + Math.sin(rad) * hl,
+              0.26,
+              0.014
+            );
+          } else if (p.type === "vacuum_relay") {
+            const dist = Math.hypot(b.x - p.x, b.y - p.y);
+            if (dist < 26 && p.pulse < 0.2) {
+              p.pulse = 1.25;
+              sfxTubeChime(1);
+              spawnSparks(p.x, p.y, "#FF8C42", 12, 110);
+            }
+          }
+        }
+
+        // Keep balls cleanly clear of spinning 45-RPM platter front face (deflect right into hopper)
+        const pDist = Math.hypot(b.x - PLATTER.x, b.y - PLATTER.y);
+        if (pDist < PLATTER.r + b.r + 2) {
+          const nx = (b.x - PLATTER.x) / Math.max(pDist, 1);
+          const ny = (b.y - PLATTER.y) / Math.max(pDist, 1);
+          b.x = PLATTER.x + nx * (PLATTER.r + b.r + 2);
+          b.y = PLATTER.y + ny * (PLATTER.r + b.r + 2);
+          b.vx = Math.max(60, b.vx + nx * 85);
+          b.vy = Math.max(40, b.vy);
+        }
+      }
+
+      // Exit bottom hopper (recirculate cleanly if LOOP MODE is active)
+      if (b.y > BELLY.y1 - 8) {
+        if (loopMode) {
+          b.mode = "lift";
+          b.x = LIFT.x;
+          b.y = LIFT.yBottom;
+          b.vx = 0;
+          b.vy = 0;
+          b.kickedTop = false;
+          b.tubeHit = [false, false];
+          spawnSparks(LIFT.x, LIFT.yBottom, "#2CE5F6", 8, 90);
+        } else {
+          balls.splice(i, 1);
+        }
+      }
+    }
+
+    // 10. Sparks Update
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const sp = sparks[i];
+      sp.life -= dt;
+      if (sp.life <= 0) { sparks.splice(i, 1); continue; }
+      sp.vy += 260 * dt;
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3-Plane Acrylic-Sandwich Renderer
+  // ---------------------------------------------------------------------------
+  const canvas = document.getElementById("stage");
+  const ctx = canvas.getContext("2d");
+  let viewMetrics = { scale: 1, offX: 0, offY: 0, dpr: 1 };
+
+  function resizeCanvas() {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+    canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+    viewMetrics.dpr = dpr;
+  }
+
+  function screenToStage(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const px = (clientX - rect.left) * viewMetrics.dpr;
+    const py = (clientY - rect.top) * viewMetrics.dpr;
+    const baseScale = Math.min(canvas.width / STAGE_W, canvas.height / STAGE_H);
+    const effScale = baseScale * camZoom;
+    const sx = (px - canvas.width * 0.5) / effScale + camCx;
+    const sy = (py - canvas.height * 0.5) / effScale + camCy;
+    return { x: sx, y: sy };
+  }
+
+  function drawBeatHalo(nowSec) {
+    if (!needleOnWax) return;
+    const beatPhase = ((nowSec - musicStartTime) % BEAT_SEC) / BEAT_SEC;
+    const pulse = Math.pow(1 - beatPhase, 2.2);
+
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    // Emerald neon arch pulse synced to 121.87 BPM
+    const gArch = ctx.createRadialGradient(680, 390, 45, 680, 390, 240);
+    gArch.addColorStop(0, `rgba(0, 255, 136, ${0.09 + pulse * 0.14})`);
+    gArch.addColorStop(0.55, `rgba(44, 229, 246, ${0.04 + pulse * 0.06})`);
+    gArch.addColorStop(1, "rgba(0, 255, 136, 0)");
+    ctx.fillStyle = gArch;
+    ctx.fillRect(420, 140, 520, 520);
+
+    // Checkered floor emerald bounce synced to kick drum
+    const gFloor = ctx.createRadialGradient(680, 680, 20, 680, 690, 260);
+    gFloor.addColorStop(0, `rgba(0, 255, 136, ${0.08 + pulse * 0.15})`);
+    gFloor.addColorStop(1, "rgba(0, 255, 136, 0)");
+    ctx.fillStyle = gFloor;
+    ctx.fillRect(400, 590, 560, 166);
+    ctx.restore();
+  }
+
+  function renderFrame(nowMs) {
+    const nowSec = nowMs * 0.001;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = "#06090E";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    if (!assetsReady) {
+      ctx.fillStyle = "#2CE5F6";
+      ctx.font = `700 ${14 * viewMetrics.dpr}px ui-monospace, monospace`;
+      ctx.textAlign = "center";
+      ctx.fillText("BOOTING STAGECOACH WURLITZER RIG...", canvas.width * 0.5, canvas.height * 0.5);
+      ctx.restore();
+      return;
+    }
+
+    const baseScale = Math.min(canvas.width / STAGE_W, canvas.height / STAGE_H);
+    const effScale = baseScale * camZoom;
+    ctx.translate(canvas.width * 0.5, canvas.height * 0.5);
+    ctx.scale(effScale, effScale);
+    ctx.translate(-camCx, -camCy);
+
+    // =========================================================================
+    // PLANE 1: Pixel-Locked 16:9 Cinema Plates (Sealed OCN <-> Glass Cutaway)
+    // =========================================================================
+    if (IMGS.base) {
+      ctx.globalAlpha = 1;
+      ctx.drawImage(IMGS.base, 0, 0, STAGE_W, STAGE_H);
+    }
+    if (IMGS.cutaway && morphCurrent > 0.005) {
+      ctx.globalAlpha = morphCurrent;
+      ctx.drawImage(IMGS.cutaway, 0, 0, STAGE_W, STAGE_H);
+      ctx.globalAlpha = 1;
+    }
+
+    // X-Ray Boomerang Scan Beam
+    if (scanY > 0) {
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      const sg = ctx.createLinearGradient(0, scanY - 14, 0, scanY + 14);
+      sg.addColorStop(0, "rgba(44, 229, 246, 0)");
+      sg.addColorStop(0.5, "rgba(44, 229, 246, 0.85)");
+      sg.addColorStop(1, "rgba(44, 229, 246, 0)");
+      ctx.fillStyle = sg;
+      ctx.fillRect(BELLY.x0 - 12, scanY - 14, (BELLY.x1 - BELLY.x0) + 24, 28);
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // PLANE 2: Live Animated NB3 RGBA Hardware + 2D Physics Inside Glass Belly
+    // =========================================================================
+    if (morphCurrent > 0.08) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, morphCurrent * 1.15);
+
+      // Clip mechanical internals neatly inside the acrylic glass cutaway window
+      ctx.beginPath();
+      ctx.roundRect(BELLY.x0, BELLY.y0, BELLY.x1 - BELLY.x0, BELLY.y1 - BELLY.y0, 8);
+      ctx.clip();
+
+      // 2A. Vertical Roller-Chain Lift Belt & Sprockets (x = 617)
+      ctx.save();
+      ctx.strokeStyle = "rgba(186, 154, 92, 0.72)";
+      ctx.lineWidth = 3.2;
+      ctx.setLineDash([5, 5]);
+      ctx.lineDashOffset = chainOffset;
+      ctx.beginPath();
+      ctx.moveTo(LIFT.x - 4, LIFT.yBottom);
+      ctx.lineTo(LIFT.x - 4, LIFT.yTop);
+      ctx.moveTo(LIFT.x + 4, LIFT.yBottom);
+      ctx.lineTo(LIFT.x + 4, LIFT.yTop);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // Animated chain pockets rising upward
+      ctx.fillStyle = "#D4AF6A";
+      for (let py = LIFT.yBottom - (chainOffset % 28); py >= LIFT.yTop; py -= 28) {
+        ctx.fillRect(LIFT.x - 6, py - 1.5, 12, 3);
+      }
+      ctx.restore();
+
+      // 2B. Upper Twin Copper Solenoid Kicker (Real NB3 RGBA Sprite)
+      if (IMGS.sprites.solenoid_twin) {
+        ctx.save();
+        const recoil = solenoidKickAnim * 4.5;
+        ctx.translate(SOLENOID.x + recoil, SOLENOID.y);
+        // Subtle backing mask so recoil reads cleanly
+        ctx.fillStyle = "rgba(14, 15, 17, 0.78)";
+        ctx.fillRect(-34, -22, 68, 44);
+        ctx.drawImage(IMGS.sprites.solenoid_twin, -31, -20, 62, 39);
+        if (solenoidKickAnim > 0.1) {
+          ctx.globalCompositeOperation = "lighter";
+          const cg = ctx.createRadialGradient(-16, 16, 2, -16, 16, 26);
+          cg.addColorStop(0, `rgba(44, 229, 246, ${solenoidKickAnim * 0.9})`);
+          cg.addColorStop(0.5, `rgba(255, 107, 43, ${solenoidKickAnim * 0.45})`);
+          cg.addColorStop(1, "rgba(44, 229, 246, 0)");
+          ctx.fillStyle = cg;
+          ctx.fillRect(-44, -12, 56, 56);
+        }
+        ctx.restore();
+      }
+
+      // 2C. Dual Glowing Amber Vacuum-Relay Tubes (Real NB3 RGBA Sprite)
+      if (IMGS.sprites.vacuum_tube_wurl) {
+        for (const t of TUBES) {
+          ctx.save();
+          ctx.translate(t.x, t.y);
+          ctx.drawImage(IMGS.sprites.vacuum_tube_wurl, -t.w * 0.5, -t.h * 0.5, t.w, t.h);
+          if (t.glow > 0.15) {
+            ctx.globalCompositeOperation = "lighter";
+            const tg = ctx.createRadialGradient(0, -6, 2, 0, -4, 24 + t.glow * 14);
+            tg.addColorStop(0, `rgba(255, 180, 82, ${Math.min(0.85, t.glow * 0.65)})`);
+            tg.addColorStop(0.45, `rgba(232, 69, 30, ${Math.min(0.55, t.glow * 0.35)})`);
+            tg.addColorStop(1, "rgba(232, 69, 30, 0)");
+            ctx.fillStyle = tg;
+            ctx.fillRect(-42, -46, 84, 84);
+          }
+          ctx.restore();
+        }
+      }
+
+      // 2D. Four Meshed Spinning Brass Escapement Gears (Real NB3 RGBA Sprites)
+      for (const g of GEARS) {
+        const sp = IMGS.sprites[g.sprite];
+        if (!sp) continue;
+        ctx.save();
+        ctx.translate(g.x, g.y);
+        // Dark machined recess disk behind spoked gear so cutaways never ghost
+        ctx.fillStyle = "rgba(12, 13, 15, 0.88)";
+        ctx.beginPath();
+        ctx.arc(0, 0, g.r + 1.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.rotate(g.angle);
+        const d = g.r * 2.12;
+        ctx.drawImage(sp, -d * 0.5, -d * 0.5, d, d);
+        ctx.restore();
+      }
+
+      // 2E. Weighted Brass Bell-Crank Seesaw Lever
+      ctx.save();
+      ctx.translate(SEESAW.x, SEESAW.y);
+      ctx.rotate(SEESAW.angle);
+      // Machined brass beam
+      const bg = ctx.createLinearGradient(0, -4, 0, 4);
+      bg.addColorStop(0, "#E7C67A");
+      bg.addColorStop(0.5, "#B2863D");
+      bg.addColorStop(1, "#6C4E1F");
+      ctx.fillStyle = bg;
+      ctx.strokeStyle = "#3A270B";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(-SEESAW.halfLen, -3.5, SEESAW.halfLen * 2, 7, 3);
+      ctx.fill();
+      ctx.stroke();
+      // Left counterweight & center brass pivot pin
+      ctx.fillStyle = "#C99A4E";
+      ctx.beginPath();
+      ctx.arc(-SEESAW.halfLen + 5, 0, 6.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = SEESAW.tripped ? "#00FF88" : "#2CE5F6";
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // 2F. Spinning 45-RPM Brushed-Aluminum Platter + Open-Spindle Vinyl (Real NB3 RGBA Sprites)
+      ctx.save();
+      ctx.translate(PLATTER.x, PLATTER.y);
+      // Clean dark shadow recess over static turntable cavity (zero double-image!)
+      ctx.fillStyle = "#0C0E10";
+      ctx.beginPath();
+      ctx.arc(0, 0, PLATTER.r + 4, 0, Math.PI * 2);
+      ctx.fill();
+      // Subtle lower-right dark mask where baked tonearm sat so articulated arm moves cleanly
+      ctx.fillStyle = "rgba(10, 12, 14, 0.92)";
+      ctx.beginPath();
+      ctx.ellipse(46, 8, 22, 42, 0.22, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Real Brushed-Aluminum Platter Sprite
+      if (IMGS.sprites.platter) {
+        ctx.save();
+        ctx.rotate(platterAngle);
+        const pd = PLATTER.r * 2.02;
+        ctx.drawImage(IMGS.sprites.platter, -pd * 0.5, -pd * 0.5, pd, pd);
+        ctx.restore();
+      }
+
+      // Real Black 45-RPM Vinyl Sprite (open center hole reveals brushed-aluminum hub underneath!)
+      if (IMGS.sprites.vinyl_45) {
+        ctx.save();
+        ctx.rotate(platterAngle * 1.0);
+        const vd = PLATTER.vinylR * 2.02;
+        ctx.drawImage(IMGS.sprites.vinyl_45, -vd * 0.5, -vd * 0.5, vd, vd);
+        ctx.restore();
+      }
+
+      // Dynamic Vinyl Specular Strobe Reflection (syncs with 121.87 BPM when needle is down)
+      if (needleOnWax) {
+        const beatPhase = ((nowSec - musicStartTime) % BEAT_SEC) / BEAT_SEC;
+        const glowA = 0.16 + Math.pow(1 - beatPhase, 2) * 0.25;
+        ctx.save();
+        ctx.globalCompositeOperation = "lighter";
+        ctx.strokeStyle = `rgba(0, 255, 136, ${glowA})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(0, 0, 30.5, 0.2, 1.35);
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.restore();
+
+      // 2G. Articulated Brass Tonearm (Real NB3 RGBA Sprite Pivoted at (740, 464))
+      if (IMGS.sprites.tonearm) {
+        ctx.save();
+        ctx.translate(TONEARM.pivotX, TONEARM.pivotY);
+        ctx.rotate(tonearmAngle);
+        const armH = TONEARM.len;
+        const armW = armH * (IMGS.sprites.tonearm.width / IMGS.sprites.tonearm.height);
+        ctx.shadowColor = "rgba(0, 0, 0, 0.78)";
+        ctx.shadowBlur = 7;
+        ctx.shadowOffsetX = 3;
+        ctx.shadowOffsetY = 4;
+        ctx.drawImage(IMGS.sprites.tonearm, -armW * 0.57, -armH * 0.11, armW, armH);
+        ctx.restore();
+      }
+
+      // 2H. User-Placed Fabricator Mode Real NB3 RGBA Parts
+      for (const p of customParts) {
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        if (p.type === "gear_bumper" && IMGS.sprites.gear_3) {
+          ctx.rotate(p.rot || 0);
+          const d = p.r * 2.15;
+          ctx.drawImage(IMGS.sprites.gear_3, -d * 0.5, -d * 0.5, d, d);
+        } else if (p.type === "solenoid_kicker" && IMGS.sprites.solenoid_single) {
+          ctx.rotate((p.angleDeg * Math.PI) / 180);
+          ctx.drawImage(IMGS.sprites.solenoid_single, -16, -21, 32, 42);
+          // Direction chevron
+          ctx.strokeStyle = p.pulse > 0.1 ? "#2CE5F6" : "rgba(44, 229, 246, 0.65)";
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(16, -5);
+          ctx.lineTo(23, 0);
+          ctx.lineTo(16, 5);
+          ctx.stroke();
+        } else if (p.type === "brass_rail" && IMGS.sprites.brass_chute) {
+          ctx.rotate((p.angleDeg * Math.PI) / 180);
+          ctx.drawImage(IMGS.sprites.brass_chute, -p.len * 0.5, -8, p.len, 16);
+        } else if (p.type === "vacuum_relay" && IMGS.sprites.vacuum_tube_arc) {
+          ctx.drawImage(IMGS.sprites.vacuum_tube_arc, -9, -26, 18, 52);
+          if (p.pulse > 0.05) {
+            ctx.globalCompositeOperation = "lighter";
+            const rg = ctx.createRadialGradient(0, -6, 2, 0, -6, 26);
+            rg.addColorStop(0, `rgba(255, 160, 66, ${Math.min(0.9, p.pulse * 0.7)})`);
+            rg.addColorStop(1, "rgba(232, 69, 30, 0)");
+            ctx.fillStyle = rg;
+            ctx.fillRect(-30, -34, 60, 60);
+          }
+        }
+        ctx.restore();
+      }
+
+      // Fabricator Placement Ghost Preview inside Glass Belly
+      if (fabOpen && hoverStagePos &&
+          hoverStagePos.x >= BELLY.x0 + 12 && hoverStagePos.x <= BELLY.x1 - 12 &&
+          hoverStagePos.y >= BELLY.y0 + 12 && hoverStagePos.y <= BELLY.y1 - 12) {
+        const spec = FAB_CATALOG.find((c) => c.id === fabSelected);
+        if (spec) {
+          ctx.save();
+          ctx.globalAlpha = 0.65;
+          ctx.translate(hoverStagePos.x, hoverStagePos.y);
+          ctx.strokeStyle = "#2CE5F6";
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([3, 3]);
+          if (spec.id === "brass_rail") {
+            ctx.rotate((fabAngleDeg * Math.PI) / 180);
+            ctx.strokeRect(-spec.len * 0.5, -8, spec.len, 16);
+            if (IMGS.sprites.brass_chute) ctx.drawImage(IMGS.sprites.brass_chute, -spec.len * 0.5, -8, spec.len, 16);
+          } else {
+            ctx.beginPath();
+            ctx.arc(0, 0, (spec.r || 17) + 2, 0, Math.PI * 2);
+            ctx.stroke();
+            const sp = IMGS.sprites[spec.sprite];
+            if (sp) {
+              if (spec.id === "solenoid_kicker") ctx.rotate((fabAngleDeg * Math.PI) / 180);
+              const sc = spec.id === "vacuum_relay" ? 0.62 : 0.72;
+              ctx.drawImage(sp, -sp.width * sc * 0.5, -sp.height * sc * 0.5, sp.width * sc, sp.height * sc);
+            }
+          }
+          ctx.restore();
+        }
+      }
+
+      // 2I. Rolling Chrome Ball Bearings (Real NB3 RGBA Sprite)
+      for (const b of balls) {
+        ctx.save();
+        ctx.translate(b.x, b.y);
+        ctx.shadowColor = "rgba(0, 0, 0, 0.75)";
+        ctx.shadowBlur = 5;
+        ctx.shadowOffsetY = 2;
+        if (IMGS.sprites.chrome_ball) {
+          ctx.rotate(b.rot);
+          const bd = b.r * 2.25;
+          ctx.drawImage(IMGS.sprites.chrome_ball, -bd * 0.5, -bd * 0.5, bd, bd);
+        } else {
+          ctx.fillStyle = "#E6EEF2";
+          ctx.beginPath();
+          ctx.arc(0, 0, b.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // 2J. Mechanical Sparks & Solenoid Arcs
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      for (const sp of sparks) {
+        const a = Math.max(0, sp.life / sp.maxLife);
+        ctx.globalAlpha = a;
+        ctx.fillStyle = sp.color;
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, sp.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // =======================================================================
+      // PLANE 3: Exhibition-Grade Acrylic Glass Sheen Over Cutaway Window
+      // =======================================================================
+      ctx.save();
+      const glassGrad = ctx.createLinearGradient(BELLY.x0, BELLY.y0, BELLY.x1, BELLY.y1);
+      glassGrad.addColorStop(0, "rgba(103, 232, 249, 0.11)");
+      glassGrad.addColorStop(0.24, "rgba(255, 255, 255, 0.03)");
+      glassGrad.addColorStop(0.45, "rgba(255, 255, 255, 0.0)");
+      glassGrad.addColorStop(0.75, "rgba(0, 255, 136, 0.04)");
+      glassGrad.addColorStop(1, "rgba(255, 140, 66, 0.06)");
+      ctx.fillStyle = glassGrad;
+      ctx.fillRect(BELLY.x0, BELLY.y0, BELLY.x1 - BELLY.x0, BELLY.y1 - BELLY.y0);
+
+      // Subtle diagonal acrylic highlight streak
+      ctx.strokeStyle = "rgba(244, 250, 252, 0.12)";
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.moveTo(BELLY.x0 + 18, BELLY.y0 - 10);
+      ctx.lineTo(BELLY.x0 - 20, BELLY.y0 + 95);
+      ctx.stroke();
+
+      // Thin emerald/cyan bevel rim inside acrylic pane
+      ctx.strokeStyle = fabOpen ? "rgba(44, 229, 246, 0.58)" : "rgba(103, 232, 249, 0.18)";
+      ctx.lineWidth = fabOpen ? 2 : 1;
+      ctx.beginPath();
+      ctx.roundRect(BELLY.x0 + 1, BELLY.y0 + 1, BELLY.x1 - BELLY.x0 - 2, BELLY.y1 - BELLY.y0 - 2, 7);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.restore(); // End belly clip
+    }
+
+    // Beat-synced emerald neon & floor reflection when needle is on wax
+    drawBeatHalo(nowSec);
+
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------------------
+  // UI Wiring & Controls
+  // ---------------------------------------------------------------------------
+  const statePill = document.getElementById("state-pill");
+  const stateText = document.getElementById("state-text");
+  const trackPill = document.getElementById("track-pill");
+  const btnAudio = document.getElementById("btn-audio");
+  const btnClean = document.getElementById("btn-clean");
+  const btnRestore = document.getElementById("hud-restore");
+  const btnQuarter = document.getElementById("btn-quarter");
+  const btnSolenoid = document.getElementById("btn-solenoid");
+  const btnReset = document.getElementById("btn-reset");
+  const morphSlider = document.getElementById("morph-slider");
+  const morphValEl = document.getElementById("morph-val");
+  const btnBoomerang = document.getElementById("btn-boomerang");
+  const btnZoom = document.getElementById("btn-zoom");
+  const btnFab = document.getElementById("btn-fab");
+  const fabTray = document.getElementById("fab-tray");
+  const fabItemsEl = document.getElementById("fab-items");
+  const btnFabRot = document.getElementById("btn-fab-rot");
+  const btnFabUndo = document.getElementById("btn-fab-undo");
+  const btnFabClear = document.getElementById("btn-fab-clear");
+  const btnLoop = document.getElementById("btn-loop");
+  const audioFileInput = document.getElementById("audio-file");
+
+  function setMachineState(label, cls) {
+    stateText.textContent = label;
+    statePill.className = "pill pill-state" + (cls ? " " + cls : "");
+  }
+
+  function buildFabricatorTray() {
+    fabItemsEl.innerHTML = "";
+    for (const item of FAB_CATALOG) {
+      const card = document.createElement("div");
+      card.className = "fab-card" + (item.id === fabSelected ? " selected" : "");
+      card.dataset.id = item.id;
+      const img = document.createElement("img");
+      img.className = "fab-thumb";
+      img.src = (ASSETS.sprites[item.sprite] && ASSETS.sprites[item.sprite].src) || "";
+      img.alt = item.name;
+      const meta = document.createElement("div");
+      meta.className = "fab-meta";
+      meta.innerHTML = `<span class="fab-name">${item.name}</span><span class="fab-sub">${item.sub}</span>`;
+      card.appendChild(img);
+      card.appendChild(meta);
+      card.addEventListener("click", () => {
+        fabSelected = item.id;
+        for (const el of fabItemsEl.children) el.classList.toggle("selected", el.dataset.id === fabSelected);
+      });
+      fabItemsEl.appendChild(card);
+    }
+  }
+
+  btnAudio.addEventListener("click", () => {
+    audioEnabled = !audioEnabled;
+    if (audioEnabled) {
+      ensureAudioCtx();
+      btnAudio.textContent = "AUDIO: LIVE";
+      btnAudio.classList.remove("btn-muted");
+      btnAudio.classList.add("btn-mint", "is-on");
+      if (needleOnWax) startMusicPlayback();
+    } else {
+      stopMusicPlayback();
+      btnAudio.textContent = "AUDIO: MUTED";
+      btnAudio.classList.remove("btn-mint", "is-on");
+      btnAudio.classList.add("btn-muted");
+    }
+  });
+
+  function toggleCleanCam() {
+    document.body.classList.toggle("clean-cam");
+  }
+  btnClean.addEventListener("click", toggleCleanCam);
+  btnRestore.addEventListener("click", toggleCleanCam);
+
+  btnQuarter.addEventListener("click", insertQuarter);
+  btnSolenoid.addEventListener("click", () => fireSolenoid(true));
+  btnReset.addEventListener("click", resetMachine);
+
+  morphSlider.addEventListener("input", () => {
+    boomerangActive = false;
+    btnBoomerang.classList.remove("is-on");
+    morphTarget = Number(morphSlider.value) / 100;
+    morphValEl.textContent = `${morphSlider.value}%`;
+  });
+
+  btnBoomerang.addEventListener("click", () => {
+    boomerangActive = !boomerangActive;
+    btnBoomerang.classList.toggle("is-on", boomerangActive);
+    if (boomerangActive) {
+      boomerangDir = morphTarget > 0.5 ? -1 : 1;
+    }
+  });
+
+  btnZoom.addEventListener("click", () => {
+    macroZoom = !macroZoom;
+    btnZoom.classList.toggle("is-on", macroZoom);
+    btnZoom.textContent = macroZoom ? "FULL DINER (Z)" : "MACRO BELLY (Z)";
+  });
+
+  btnFab.addEventListener("click", () => {
+    fabOpen = !fabOpen;
+    btnFab.classList.toggle("is-on", fabOpen);
+    fabTray.classList.toggle("open", fabOpen);
+    if (fabOpen && !macroZoom) {
+      macroZoom = true;
+      btnZoom.classList.add("is-on");
+      btnZoom.textContent = "FULL DINER (Z)";
+    }
+  });
+
+  const ROT_STEPS = [-22, 22, 0, -45, 45, 180];
+  let rotIdx = 0;
+  function cycleFabRot() {
+    rotIdx = (rotIdx + 1) % ROT_STEPS.length;
+    fabAngleDeg = ROT_STEPS[rotIdx];
+    btnFabRot.textContent = `ROTATE: ${fabAngleDeg} DEG`;
+  }
+  btnFabRot.addEventListener("click", cycleFabRot);
+  btnFabUndo.addEventListener("click", () => customParts.pop());
+  btnFabClear.addEventListener("click", () => (customParts.length = 0));
+
+  btnLoop.addEventListener("click", () => {
+    loopMode = !loopMode;
+    btnLoop.classList.toggle("is-on", loopMode);
+    btnLoop.textContent = loopMode ? "LOOP: ON" : "LOOP: OFF";
+  });
+
+  audioFileInput.addEventListener("change", (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    if (!file) return;
+    if (userAudioEl) {
+      userAudioEl.pause();
+      URL.revokeObjectURL(userAudioEl.src);
+    }
+    const url = URL.createObjectURL(file);
+    userAudioEl = new Audio(url);
+    userAudioEl.loop = true;
+    userTrackName = file.name.replace(/\.[^.]+$/, "").slice(0, 34);
+    trackPill.textContent = `45-RPM: ${userTrackName}`;
+    if (needleOnWax && audioEnabled) startMusicPlayback();
+  });
+
+  // Canvas Interaction (Click inside Glass Belly -> Snap Fabricator Part OR Drop Quarter!)
+  canvas.addEventListener("mousemove", (ev) => {
+    hoverStagePos = screenToStage(ev.clientX, ev.clientY);
+  });
+  canvas.addEventListener("mouseleave", () => {
+    hoverStagePos = null;
+  });
+
+  canvas.addEventListener("click", (ev) => {
+    const pt = screenToStage(ev.clientX, ev.clientY);
+    const inBelly =
+      pt.x >= BELLY.x0 + 10 && pt.x <= BELLY.x1 - 10 &&
+      pt.y >= BELLY.y0 + 10 && pt.y <= BELLY.y1 - 10;
+
+    if (fabOpen && inBelly) {
+      const spec = FAB_CATALOG.find((c) => c.id === fabSelected);
+      if (spec) {
+        customParts.push({
+          type: spec.id,
+          x: pt.x,
+          y: pt.y,
+          r: spec.r || 17,
+          len: spec.len || 74,
+          angleDeg: fabAngleDeg,
+          rot: 0,
+          omega: 0,
+          pulse: 0.7
+        });
+        spawnSparks(pt.x, pt.y, "#2CE5F6", 10, 110);
+        sfxGearClack(90);
+      }
+      return;
+    }
+
+    // Clicking the Upper Solenoid Bay fires it directly; clicking anywhere else on the jukebox drops a quarter!
+    if (Math.hypot(pt.x - SOLENOID.x, pt.y - SOLENOID.y) < 38) {
+      fireSolenoid(true);
+    } else if (pt.x > 520 && pt.x < 840 && pt.y > 160 && pt.y < 640) {
+      insertQuarter();
+    }
+  });
+
+  // Keyboard Shortcuts
+  window.addEventListener("keydown", (ev) => {
+    if (ev.target && ev.target.tagName === "INPUT") return;
+    const k = ev.key.toLowerCase();
+    if (k === "q") insertQuarter();
+    else if (ev.code === "Space") { ev.preventDefault(); fireSolenoid(true); }
+    else if (k === "x") resetMachine();
+    else if (k === "z") btnZoom.click();
+    else if (k === "f") btnFab.click();
+    else if (k === "r") cycleFabRot();
+    else if (k === "h") toggleCleanCam();
+    else if (k === "a") SEESAW.omega -= 6.5;
+    else if (k === "d") { SEESAW.omega += 6.5; engageNeedleDrop(); }
+  });
+
+  // Main Animation Loop
+  let lastMs = performance.now();
+  function loop(nowMs) {
+    const dt = Math.min(0.033, Math.max(0.001, (nowMs - lastMs) / 1000));
+    lastMs = nowMs;
+    stepPhysics(dt);
+    renderFrame(nowMs);
+    requestAnimationFrame(loop);
+  }
+
+  window.addEventListener("resize", resizeCanvas);
+  resizeCanvas();
+  initAssets().then(() => {
+    requestAnimationFrame(loop);
+  });
+})();
+</script>
+</body>
+</html>
