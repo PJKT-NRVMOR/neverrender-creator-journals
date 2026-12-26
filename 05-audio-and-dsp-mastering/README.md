@@ -174,3 +174,21 @@ python master_spectrogram_vocal_swap.py \
   --target-lufs -14.6 \
   --ceiling-dbtp -1.2
 ```
+
+## `generate_clean_spectrogram_blueprint.py` (v1.0 // Area 33 Zero-Drift Synthetic Target Spectrogram Blueprint Generator)
+
+Zero-dependency (`numpy` + `Pillow` only) synthetic acoustic skeleton & multimodal visual-steering blueprint generator designed for fresh generative audio sessions (preventing Bar 1 to Bar 12 cold-start diffusion haze, intro vibrato wobble, and arrangement drift):
+- **Mathematically Pure Zero-Drift STFT Physics:** Synthesizes a sample-locked stereo acoustic skeleton at any `--bpm`, `--duration`, and harmonic `--preset` (`coastal-soul` or `darksynth`) with razor-sharp vertical kick/snare/hi-hat transient pillars, centered zero-wobble vocal formant stacks, clean harmonic chord ladders, and pure `-76 dB` dark-purple inter-beat air gaps from Bar 1 (`0:00.0`).
+- **3200x1800 Adobe Audition-Style Steering HUD:** Renders dual `L` / `R` Inferno-palette spectrograms (`0 - 18 kHz`, psychoacoustic power-warped frequency axis), green stereo waveform strip, exact timeline ruler, vertical section dividers, and seven color-coded callout boxes (`[1]` through `[7]`) with a Producer Multimodal Steering Legend strip.
+- **Optional Reference Skeleton WAV (`--out-wav`):** Optionally exports the synthesized 16-bit/48 kHz skeleton alongside the annotated PNG blueprint.
+
+### Example
+
+```bash
+python generate_clean_spectrogram_blueprint.py \
+  --out-png "./Area33-Zero-Drift-Target-Spectrogram-Blueprint-90BPM.png" \
+  --bpm 90.0 \
+  --duration 135.0 \
+  --preset coastal-soul \
+  --key "E Major / C# Minor"
+```
