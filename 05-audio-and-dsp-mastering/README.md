@@ -148,3 +148,29 @@ python master_hybrid_lossless_spine.py \
   --target-lufs -14.6 \
   --ceiling-dbtp -1.2
 ```
+
+## `master_spectrogram_vocal_swap.py` (v1.0 // Zero-Lag Spectrogram Vocal-Swap & Climax Duet-Bus Engine)
+
+Zero-dependency (`numpy` + `ffmpeg` only) algebraic vocal-replacement and dynamic duet mastering CLI built for multimodal spectrogram-steered vocal re-tracking (when an AI music producer re-tracks crystal-clean close-mic vocals on the exact `0.00 ms` rhythm/chord grid of a lossless original take):
+- **Auto-Lag Lock & Algebraic Lossless Instrumental Isolation:** Verifies sample-level alignment via FFT cross-correlation (`--repaired-ref`), auto-aligns to `0.00 ms`, and computes `Lossless_Inst = Orig_Mix - Orig_Vocals` so instrumental lead guitars, strings, and wide stereo choruses remain 100% bit-for-bit lossless with zero ghost residue.
+- **Dual Raised-Cosine Vocal Automation Buses:**
+  - `--main-windows`: Clean close-mic vocal bus (`120 Hz` HPF, `-1.0 dB @ 360 Hz`, `+1.8 dB @ 3.2 kHz`, `+1.2 dB @ 8.5 kHz`) for intros, verses, tucked whisper bridges, and outros.
+  - `--duet-windows`: Dedicated Climax Duet vocal bus carving a `-2.0 dB @ 1.9 kHz` (`Q=1.2`) center pocket and opening M/S width (`mlev=0.95, slev=1.18`) so stacked harmonies bloom wide around center-panned lead guitars and snare hits instead of competing in the upper-mids.
+- **28-bit SOXR True-Peak Delivery:** Finishes through optional parallel `other` sparkle (`2.2-13.5 kHz`), slow-attack `1.5:1` bus glue, lookahead peak tamer, and two-pass EBU R128 calibration (`-14.6 LUFS / -1.2 dBTP`) to **24-bit / 48 kHz WAV** and **320 kbps CBR MP3**.
+
+### Example
+
+```bash
+python master_spectrogram_vocal_swap.py \
+  --orig-mix "./original_mix.wav" \
+  --orig-vocals "./orig_stems/vocals.m4a" \
+  --repaired-vocals "./repaired_stems/vocals.m4a" \
+  --repaired-ref "./repaired_mix.wav" \
+  --orig-other "./orig_stems/other.m4a" \
+  --main-windows "0,9.75:1.0;43.6,65.5:1.05;65.5,76.0:0.55;119.9,999:1.0" \
+  --duet-windows "97.5,107.2:0.89;107.2,119.9:0.785" \
+  --out-wav "./track-god-mode-hybrid-24bit-48k.wav" \
+  --out-mp3 "./track-god-mode-hybrid-320k.mp3" \
+  --target-lufs -14.6 \
+  --ceiling-dbtp -1.2
+```
