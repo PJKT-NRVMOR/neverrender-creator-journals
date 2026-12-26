@@ -129,3 +129,22 @@ python master_5stem_residual_engine.py \
   --final-chorus-windows "132.0,157.0" \
   --open-low-windows "109.5,131.5"
 ```
+
+## `master_hybrid_lossless_spine.py` (v1.0 // Hybrid Lossless-Spine + Zero-Latency Parallel Stem Polish)
+
+Zero-dependency (`numpy` + `ffmpeg` only) fast hybrid mastering CLI designed for lossless 48 kHz WAV tracks accompanied by 0-sample-aligned lossy AI stem splits (`vocals`, `other`, `bass`, `drums`) where full stem summation loses high-frequency air or vocal fidelity:
+- **Lossless Stereo Spine Preservation:** Keeps 100% of the lossless WAV as the core mix, repairing inter-sample drum overs (`adeclip`), cleaning sub-28 Hz rumble, warming low-end body (`+0.8 dB @ 72 Hz`), and carving low-mid mud (`-1.4 dB @ 280 Hz`).
+- **Band-Limited Parallel Stem Carry:** Auto-detects `vocals` (`600 Hz - 9.5 kHz` presence bloom at `-12 dB` parallel blend) and `other` (`2.2 kHz - 13.5 kHz` 12-string/chorus shimmer at `-14 dB` parallel blend) to lift vocal clarity and top-end sparkle with zero AAC artifact leakage or comb filtering.
+- **Transparent Glue & Two-Pass EBU R128 Calibration:** Opens stereo sides `+8%` (`stereotools`), adds gentle `9.5 kHz` air (`+0.9 dB`), glues lightly with slow-attack `1.5:1` compression (`40 ms` attack / `180 ms` release), tames stray spikes before two-pass `loudnorm`, and resamples via 28-bit `soxr` to **24-bit / 48 kHz WAV** and optional **320 kbps CBR MP3** (`-14.6 LUFS / -1.2 dBTP` default) with automated before/after metering verification.
+
+### Example
+
+```bash
+python master_hybrid_lossless_spine.py \
+  --mix "./track_mix.wav" \
+  --stems-dir "./track_stems" \
+  --out-wav "./track-nrl-master-24bit-48k.wav" \
+  --out-mp3 "./track-nrl-master-320k.mp3" \
+  --target-lufs -14.6 \
+  --ceiling-dbtp -1.2
+```
